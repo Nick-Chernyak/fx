@@ -194,16 +194,20 @@ fn flags(a: bool, b: bool) u64 {
     return @as(u64, @intFromBool(a)) | @as(u64, @intFromBool(b)) << 1;
 }
 
+fn threeFlags(a: bool, b: bool, c: bool) u64 {
+    return flags(a, b) | @as(u64, @intFromBool(c)) << 2;
+}
+
 fn hashEntry(start: u64, entry: TranscriptEntry) u64 {
     var h = mix(start, @backingInt(std.meta.activeTag(entry)));
     switch (entry) {
         // Most entries are tool and status lines, so these are keyed field by
         // field. A new field must be keyed here too.
         .raw_bytes => |value| {
-            comptime std.debug.assert(@typeInfo(@TypeOf(value)).@"struct".field_names.len == 6);
+            comptime std.debug.assert(@typeInfo(@TypeOf(value)).@"struct".field_names.len == 7);
             h = mix(h, value.id);
             h = mix(h, @bitCast(value.created_at_ms));
-            h = mix(h, flags(value.inline_hidden, value.lifecycle_pinned));
+            h = mix(h, threeFlags(value.inline_hidden, value.lifecycle_pinned, value.cleared_display));
             h = mix(h, @backingInt(value.class));
             h = mix(h, bytesHash(value.bytes));
         },

@@ -814,6 +814,13 @@ pub fn resetVisualEpoch(self: anytype, alloc: Allocator, welcome: []const u8) !v
             }
             continue;
         }
+        // A clear hides the conversation from the inline view but keeps it in
+        // the notebook, so Ctrl+O still shows it and the next turn starts from
+        // the welcome message. Only rows a producer is still rewriting in
+        // place stay visible: a live tool row must remain on screen, or the
+        // update that targets it would have nothing to overwrite. A finished
+        // turn releases its pins, so what the user sees after a clear is never
+        // a half-conversation made of stray command rows.
         const pinned = switch (entry) {
             .raw_bytes => |raw| raw.lifecycle_pinned,
             .semantic_notice => |notice| notice.pending_replacement,
@@ -821,6 +828,13 @@ pub fn resetVisualEpoch(self: anytype, alloc: Allocator, welcome: []const u8) !v
         };
         var retained = entry;
         if (pinned) {
+            // The row stays on screen only while its producer is still
+            // rewriting it. Remember that this clear hid the rest of the
+            // conversation, so releasing the pin later hides this row too.
+            switch (retained) {
+                .raw_bytes => |*raw| raw.cleared_display = true,
+                else => {},
+            }
             pinned_count += 1;
         } else {
             retained.hideInline();
@@ -1514,6 +1528,14 @@ pub fn clearLifecyclePinsAtomic(
             return error.MissingLifecycleTranscriptPin;
         }
         shadow.notebook.entries.items[entry_index].raw_bytes.lifecycle_pinned = false;
+        // A cleared display keeps a live tool row on screen only because its
+        // producer still rewrites it in place. Once the pin is released that
+        // reason is gone, so the row joins the rest of the cleared
+        // conversation instead of staying behind as a stray command line.
+        // Entries the clear never hid keep whatever they already show.
+        if (shadow.notebook.entries.items[entry_index].raw_bytes.cleared_display) {
+            shadow.notebook.entries.items[entry_index].raw_bytes.inline_hidden = true;
+        }
     }
     var dirty_entry_index = rawEntryIndex(&shadow, entry_ids[0]) orelse
         return error.MissingLifecycleTranscriptEntry;
@@ -1857,6 +1879,7 @@ pub fn cloneEntryForSnapshot(alloc: Allocator, entry: TranscriptEntry) !Transcri
             .bytes = try alloc.dupe(u8, raw.bytes),
             .class = raw.class,
             .lifecycle_pinned = raw.lifecycle_pinned,
+            .cleared_display = raw.cleared_display,
         } },
         .semantic_notice => |notice| blk: {
             const owned = try types.dupeSemanticNotice(alloc, .{

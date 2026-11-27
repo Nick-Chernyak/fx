@@ -13367,6 +13367,81 @@ test "visual epoch reset is atomic across allocation failures" {
     );
 }
 
+test "visual epoch hide a live tool row when its turn finishes" {
+    const alloc = std.testing.allocator;
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "original welcome\n", .welcome);
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "old transcript\n", .subagent_status);
+    const entry_id = try startLifecycle(&runtime, alloc, 9, "call-9");
+
+    // Ctrl+L arrives while the command still runs: its row is the one thing the
+    // clear keeps on screen, because the producer still rewrites it in place.
+    try runtime.resetVisualEpoch(alloc, "welcome\n");
+    try std.testing.expect(runtime.isLifecyclePinned(entry_id));
+    try std.testing.expect(!runtime.notebook.entries.items[2].raw_bytes.inline_hidden);
+
+    // The turn then finishes, which releases the pin. The row must leave with
+    // the conversation the clear hid instead of staying as a stray command
+    // line on an otherwise empty screen.
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = lifecycleId(9, "call-9"),
+        .outcome = .{ .kind = .completed, .summary = "finished" },
+    } });
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+        .turn_id = 9,
+        .outcome = .completed,
+    } });
+    try runtime.finishLifecycleBatch(alloc);
+    try std.testing.expect(!runtime.isLifecyclePinned(entry_id));
+    try std.testing.expect(runtime.notebook.entries.items[2].raw_bytes.inline_hidden);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") == null);
+    try std.testing.expectEqualStrings("welcome\n", runtime.notebook.transcript.items);
+
+    // The cleared conversation stays readable in Full detail.
+    var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+    defer projection.deinit(alloc);
+    const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+        alloc,
+        &projection,
+        null,
+        runtime.layout.cols,
+        64,
+        0,
+        null,
+    );
+    defer alloc.free(full);
+    try std.testing.expect(std.mem.find(u8, full, "old transcript") != null);
+    try std.testing.expect(std.mem.find(u8, full, "finished") != null);
+}
+
+test "visual epoch keeps a row the clear never hid visible after its pin releases" {
+    const alloc = std.testing.allocator;
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "original welcome\n", .welcome);
+    // A turn that starts after the clear belongs to the new display, so its
+    // row is not part of anything the clear hid.
+    try runtime.resetVisualEpoch(alloc, "welcome\n");
+    const entry_id = try startLifecycle(&runtime, alloc, 11, "call-11");
+    try std.testing.expect(!runtime.notebook.entries.items[1].raw_bytes.cleared_display);
+
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = lifecycleId(11, "call-11"),
+        .outcome = .{ .kind = .completed, .summary = "finished" },
+    } });
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+        .turn_id = 11,
+        .outcome = .completed,
+    } });
+    try runtime.finishLifecycleBatch(alloc);
+    try std.testing.expect(!runtime.isLifecyclePinned(entry_id));
+    try std.testing.expect(!runtime.notebook.entries.items[1].raw_bytes.inline_hidden);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") != null);
+}
+
 test "visual epoch hides ordinary entries and preserves live tool identities through settlement" {
     const alloc = std.testing.allocator;
     var runtime = lifecycleTestRuntime();
@@ -13402,7 +13477,12 @@ test "visual epoch hides ordinary entries and preserves live tool identities thr
     } });
     try runtime.finishLifecycleBatch(alloc);
     try std.testing.expect(!runtime.isLifecyclePinned(entry_id));
-    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") != null);
+    // The row belonged to the conversation the earlier clear hid. It stayed on
+    // screen only while its producer still rewrote it, so releasing the pin
+    // takes it away with the rest of that cleared display. The recorded entry
+    // is untouched and Full detail still shows it.
+    try std.testing.expect(runtime.notebook.entries.items[2].raw_bytes.inline_hidden);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") == null);
     try runtime.resetVisualEpoch(alloc, "welcome again\n");
     try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
     try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[2].id());

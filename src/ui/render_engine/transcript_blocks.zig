@@ -333,6 +333,10 @@ pub const TranscriptEntry = union(enum) {
         bytes: []const u8,
         class: RawEntryClass = .unknown_raw,
         lifecycle_pinned: bool = false,
+        /// A display clear hid this entry's conversation but kept this row on
+        /// screen while its producer was still rewriting it. When the pin is
+        /// released the row hides with the rest of that cleared conversation.
+        cleared_display: bool = false,
     };
 
     pub const SemanticNoticeEntry = struct {
