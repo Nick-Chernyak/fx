@@ -1181,10 +1181,14 @@ pub const Reducer = struct {
         };
         if (low < self.message_items.items.len and self.message_items.items[low].output_index == output_index) {
             const prior = &self.message_items.items[low];
-            if (phase) |value| {
-                if (prior.phase) |old| if (old != value) return error.ResponsesTextConflict;
-                prior.phase = value;
-            }
+            // A compatible gateway relabels one message's role as the answer
+            // takes shape: a reply that streams a `final_answer` item and then
+            // also calls a tool restates that item as `commentary` in its final
+            // snapshot. The label only decides which phase the text replays
+            // with, never its bytes, and the text and tool records are still
+            // checked above and in `accept_text`, so the later evidence wins
+            // instead of ending the turn the user is waiting on.
+            if (phase) |value| prior.phase = value;
             if (id_hash != null) prior.id_hash = id_hash;
             return prior;
         }
@@ -1442,6 +1446,68 @@ const ToolRecordTest = struct {
 
     fn ignore(_: *anyopaque, _: []const u8) void {}
 };
+
+test "Responses accepts a gateway that relabels one message once the reply also calls a tool" {
+    // Abridged from a live `tokenharbor/deepseek-v4.1-flash:free` reply through
+    // a configured Responses connection: the message is done as
+    // `final_answer`, then the final snapshot restates it as `commentary`
+    // beside the two tool calls the reply also made. The text never changes.
+    var stream = ToolRecordTest.init(std.testing.allocator);
+    defer stream.deinit();
+    try stream.apply(
+        \\{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_relabel","type":"message","status":"in_progress","role":"assistant","content":[]}}
+    );
+    try stream.apply(
+        \\{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_relabel","output_index":0,"content_index":0,"delta":"I will look at the layout first."}
+    );
+    try stream.apply(
+        \\{"type":"response.output_item.added","sequence_number":12,"output_index":1,"item":{"id":"fc_relabel","status":"in_progress","call_id":"call_relabel","name":"shell","type":"function_call","arguments":""}}
+    );
+    try stream.apply(
+        \\{"type":"response.output_item.done","sequence_number":109,"output_index":0,"item":{"content":[{"annotations":[],"text":"I will look at the layout first.","type":"output_text"}],"id":"msg_relabel","phase":"final_answer","role":"assistant","status":"completed","type":"message"}}
+    );
+    try stream.apply(
+        \\{"type":"response.function_call_arguments.done","sequence_number":110,"item_id":"fc_relabel","output_index":1,"name":"shell","arguments":"{\"command\":\"ls -la\"}"}
+    );
+    try stream.apply(
+        \\{"type":"response.output_item.done","sequence_number":111,"output_index":1,"item":{"id":"fc_relabel","status":"completed","call_id":"call_relabel","name":"shell","type":"function_call","arguments":"{\"command\":\"ls -la\"}"}}
+    );
+    try stream.apply(
+        \\{"type":"response.completed","sequence_number":114,"response":{"status":"completed","output":[{"content":[{"annotations":[],"text":"I will look at the layout first.","type":"output_text"}],"id":"msg_relabel","phase":"commentary","role":"assistant","status":"completed","type":"message"},{"arguments":"{\"command\":\"ls -la\"}","call_id":"call_relabel","id":"fc_relabel","name":"shell","status":"completed","type":"function_call"}]}}
+    );
+    const completion = try stream.finish();
+    defer stream.freeCompletion(completion);
+    try std.testing.expectEqualStrings("I will look at the layout first.", completion.content.?);
+    try std.testing.expectEqual(@as(usize, 1), completion.tool_calls.len);
+    try std.testing.expectEqualStrings("shell", completion.tool_calls[0].name);
+    const replay = try std.json.parseFromSlice(std.json.Value, stream.alloc, completion.provider_state_json.?, .{});
+    defer replay.deinit();
+    // The last label the gateway sent is the one the text replays with.
+    try std.testing.expectEqualStrings("commentary", replay.value.array.items[0].object.get("phase").?.string);
+}
+
+test "Responses still rejects changed text and the wrong kind in one output slot" {
+    // Relabelling is forgiving; the bytes are not. A final text that differs
+    // from the streamed prefix still ends the turn.
+    const conflicts = [_][]const u8{
+        \\{"type":"response.output_text.done","output_index":0,"content_index":0,"item_id":"msg_guard","text":"different text"}
+        ,
+        \\{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_other","phase":"commentary","content":[]}}
+        ,
+    };
+    for (conflicts) |event| {
+        var stream = ToolRecordTest.init(std.testing.allocator);
+        defer stream.deinit();
+        try stream.apply(
+            \\{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_guard","type":"message","role":"assistant"}}
+        );
+        try stream.apply(
+            \\{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_guard","delta":"streamed text"}
+        );
+        try std.testing.expectError(error.ResponsesTextConflict, stream.apply(event));
+        try std.testing.expectError(error.StreamIncomplete, stream.finish());
+    }
+}
 
 test "Responses absent final snapshot preserves completed stream evidence" {
     for ([_][]const u8{ "", ",\"output\":[]", ",\"output\":null" }) |snapshot| {
@@ -2298,7 +2364,7 @@ test "Responses captures assistant phase from terminal output" {
     try std.testing.expectEqualStrings("final_answer", replay.value.array.items[0].object.get("phase").?.string);
 }
 
-test "Responses omits unknown phases and rejects contradictory phases within one message" {
+test "Responses omits unknown phases and takes the later label of one message" {
     var unknown = ToolRecordTest.init(std.testing.allocator);
     defer unknown.deinit();
     try unknown.apply(
@@ -2309,14 +2375,27 @@ test "Responses omits unknown phases and rejects contradictory phases within one
     defer unknown.freeCompletion(unknown_completion);
     try std.testing.expect(unknown_completion.provider_state_json == null);
 
-    var conflicting = ToolRecordTest.init(std.testing.allocator);
-    defer conflicting.deinit();
-    try conflicting.apply(
+    // A compatible gateway restates one message's phase once the reply also
+    // calls a tool. The text is unchanged, so the later label is kept and the
+    // turn continues instead of failing the user's request.
+    var relabeled = ToolRecordTest.init(std.testing.allocator);
+    defer relabeled.deinit();
+    try relabeled.apply(
         "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"phase\":\"commentary\"}}",
     );
-    try std.testing.expectError(error.ResponsesTextConflict, conflicting.apply(
-        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"phase\":\"final_answer\",\"content\":[]}}",
-    ));
+    try relabeled.apply(
+        "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"I will inspect the file first.\"}",
+    );
+    try relabeled.apply(
+        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"I will inspect the file first.\"}]}}",
+    );
+    try relabeled.apply(ToolRecordTest.terminal);
+    const relabeled_completion = try relabeled.finish();
+    defer relabeled.freeCompletion(relabeled_completion);
+    try std.testing.expectEqualStrings("I will inspect the file first.", relabeled_completion.content.?);
+    const replay = try std.json.parseFromSlice(std.json.Value, relabeled.alloc, relabeled_completion.provider_state_json.?, .{});
+    defer replay.deinit();
+    try std.testing.expectEqualStrings("final_answer", replay.value.array.items[0].object.get("phase").?.string);
 }
 
 test "Responses rejects conflicting completed tool records" {
