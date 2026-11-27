@@ -2905,7 +2905,8 @@ fn alternateShellPath(arena: Allocator, current: []const u8) !?[]const u8 {
     var found = (windows_shell.installed(arena) catch return null);
     defer found.deinit(arena);
     const current_is_bash = windows_shell.isBashPath(current);
-    // Bash is the default on Windows, so the alternate is pwsh and back.
+    // The default is the `shell` setting, which is either shell, so the
+    // alternate is whichever one the current shell is not.
     const alternate = if (current_is_bash) found.pwsh else found.git_bash;
     const path = alternate orelse return null;
     if (path.len == 0) return null;

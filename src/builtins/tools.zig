@@ -73,17 +73,18 @@ const shell_base_description =
     "Run a shell command. Each call starts a new shell with the user's startup files, so cd and export do not carry over. If the command is still running after yield_time_ms, you get a session_id: call again with action=interact to wait for more output, or action=stop to end it. Never rerun it. Owned sessions end when fx exits; & and nohup jobs end with their command. To keep a service running, use `" ++ detach_command ++ "` and check it is ready in that call. In zsh, quote globs meant for another program.";
 
 /// Windows has two shells, and which one a command belongs in depends on the
-/// command. The description states the default first, because a model that is
-/// left to infer it writes PowerShell syntax for a POSIX tool, or a Windows
-/// path for Bash, and either fails in a way that reads like a broken tool.
+/// command. The description says how to find the default instead of naming it,
+/// because the default is the `shell` setting, resolved at run time, and this
+/// text is built at compile time. A model told the wrong default writes
+/// PowerShell syntax for a POSIX tool, or the reverse, and the command fails in
+/// a way that reads like a broken tool.
 ///
-/// Bash is the default on purpose: every POSIX command a model has seen in
-/// training runs there unchanged, and PowerShell is the exception it should
-/// reach for only when the work is Windows-native. The two shell names in the
+/// `shell_path` in the turn context is that resolved default, and
+/// `alternate_shell` is the other installed one. The two shell names in the
 /// `shell` argument are resolved through detection, so the model never needs to
 /// know where a package manager installed either one.
 const shell_windows_description =
-    " On Windows this runs Git Bash by default, so write the command as POSIX shell and use Unix paths (/d/projects/app). Pass shell={\"kind\":\"executable\",\"path\":\"pwsh\"} when the work is Windows-native and PowerShell does it better: services and processes, the registry, .NET types, cmdlets such as Get-ChildItem, and Windows API or event-log queries. Bash is the right choice for text processing, pipelines, sed, awk, grep, find, xargs, make, most build scripts and command-line tools, and anything you would write on Linux or macOS. Do not translate a command into PowerShell when Bash runs it: a translation is where quoting and path bugs come from. If Bash lacks the tool, retry in pwsh. Once a call reports a shell is not installed, stay in the one that worked.";
+    " On Windows two shells are available. Use the one shell_path names in the turn context: if it is a bash, write POSIX shell and Unix paths (/d/projects/app); if it is pwsh, write PowerShell, with cmdlets such as Get-ChildItem and Windows paths. Pass shell={\"kind\":\"executable\",\"path\":\"pwsh\"} or shell={\"kind\":\"executable\",\"path\":\"bash\"} to move one command to the other installed shell, which is worth it when the work is Windows-native (services and processes, the registry, .NET types, event logs) or when it is text processing, pipelines, sed, awk, grep, find, xargs, make, or a build script. Do not translate a command between the shells when the current one runs it. If a call fails with a command-not-found error, check shell_path before rewriting the command, and stay in the shell that worked.";
 
 fn baseDescription(comptime with_windows: bool) []const u8 {
     return shell_base_description ++ if (with_windows) shell_windows_description else "";
