@@ -1059,15 +1059,18 @@ pub fn Runtime(comptime App: type) type {
 
         pub fn flushRequestedFrame(app: *App, agent: *AppAgent) !void {
             // A stalled Windows console writer keeps its completion here. Once
-            // it drains, the visible terminal is unknown: force a full repaint
-            // from current state rather than replaying the abandoned bytes.
+            // it drains, the visible terminal is the abandoned frame's, whose
+            // scroll and cursor the shadow never recorded.
+            //
+            // Repainting the owned band from current state is enough to make
+            // the screen agree again. Clearing the terminal and replaying the
+            // whole transcript would also work, but it is a visible reset of
+            // the user's scrollback and it runs the conversation past their
+            // eyes from the oldest line, every time a slow console write
+            // misses the writer's wait window.
             if (comptime @hasField(App, "frame_writer_started")) {
                 if (app.frame_writer_started) {
                     if (app.frame_writer_state.takeCompletion()) |done| {
-                        // The abandoned frame finished while the terminal was
-                        // blocked. If it failed, its bytes never reached the
-                        // screen; either way the visible grid is unknown, so
-                        // the next pass repaints from current state.
                         switch (done.outcome) {
                             .complete => {},
                             .partial => |partial| debug_trace.logf(
@@ -1077,7 +1080,16 @@ pub fn Runtime(comptime App: type) type {
                             ),
                         }
                         debug_trace.logf("frame_writer", "recovery sequence={d}", .{done.sequence});
-                        try app.shell.requestTerminalReset(&app.metrics);
+                        switch (done.outcome) {
+                            // The abandoned frame did reach the terminal whole.
+                            // Repaint the owned band from the state fx still
+                            // holds; see the helper for why a reset is worse.
+                            .complete => try repairLineAfterStalledFrame(app),
+                            // The bytes stopped mid-frame, possibly inside an
+                            // escape sequence and with the cursor left hidden,
+                            // so nothing on screen can be trusted.
+                            .partial => try app.shell.requestTerminalReset(&app.metrics),
+                        }
                         activeRenderRequests(app).stall_logged = false;
                         return;
                     }
@@ -2334,6 +2346,28 @@ pub fn Runtime(comptime App: type) type {
 
         fn activeRenderRequests(app: *App) *render_request.RenderRequestState {
             return &app.shell.render_requests;
+        }
+
+        /// Makes the next frame repaint every row fx owns after a console write
+        /// that missed the frame writer's wait window and then finished.
+        ///
+        /// The abandoned frame is not in the shadow, yet its bytes reached the
+        /// terminal, so fx's record of the screen is behind the real one. Marking
+        /// the owned band as a failed partial write makes the next frame repaint
+        /// all of it from current state without a terminal clear: the rows that
+        /// scroll away stay in the user's scrollback, and the transcript is not
+        /// drawn again from its oldest line.
+        fn repairLineAfterStalledFrame(app: *App) !void {
+            if (app.shell.layout.rows == 0) return;
+            const top = if (app.shell.owned_top_row == 0 or app.shell.owned_top_row > app.shell.layout.rows)
+                1
+            else
+                app.shell.owned_top_row;
+            try app.shell.recordFrameInvalidation(.{
+                .reason = .partial_write,
+                .top = top,
+                .bottom = app.shell.layout.rows,
+            });
         }
 
         pub fn requestActiveSurfaceFrame(
