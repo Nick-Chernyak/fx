@@ -492,6 +492,14 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
                 .@"enum" => "an advertised value",
                 else => "an object matching its schema",
             };
+            // A field whose shape is not obvious from the sentence alone names
+            // the shape to send. `shell` is the one every model gets wrong: a
+            // bare `"bash"` or a bare kind leaves it retrying the same mistake,
+            // and only a literal example breaks that loop.
+            const repaired_shape: ?[]const u8 = comptime if (T == ShellInput)
+                "{\"kind\":\"executable\",\"path\":\"/bin/bash\"}"
+            else
+                null;
             var type_reported = false;
             if (comptime @typeInfo(T) == .int) {
                 if (value == .string) {
@@ -519,7 +527,29 @@ fn request_correction(alloc: Allocator, args_json: []const u8, supports_tty: boo
                 }
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                if (!type_reported) try problems.append(arena, field_name ++ " must be " ++ expected ++ ".");
+                if (!type_reported) {
+                    if (repaired_shape) |shape| {
+                        try problems.append(arena, try arena.print("{s} must be an object like {s}, not {s}.", .{
+                            field_name,
+                            shape,
+                            @tagName(value),
+                        }));
+                        // Name what the object itself got wrong: a model that
+                        // sees only the required shape repeats its own mistake.
+                        if (value == .object) {
+                            const kind = value.object.get("kind");
+                            if (kind) |member| {
+                                const right = member == .string and std.mem.eql(u8, member.string, "executable");
+                                if (!right) try problems.append(arena, try arena.print("{s}.kind must be the string \"executable\"; the shell's own name belongs in {s}.path.", .{ field_name, field_name }));
+                            }
+                            if (value.object.get("path") == null) {
+                                try problems.append(arena, try arena.print("{s}.path is required: the shell's name, such as bash or pwsh, or its absolute path.", .{field_name}));
+                            }
+                        }
+                    } else {
+                        try problems.append(arena, field_name ++ " must be " ++ expected ++ ".");
+                    }
+                }
                 repairable = false;
             }
             try canonical.put(arena, field_name, value);
@@ -2920,6 +2950,98 @@ test "shell request correction bounds feedback and preserves input bytes" {
     const tty = try request_correction(alloc, "{\"command\":\"true\",\"tty\":true}", true);
     defer alloc.free(tty);
     try std.testing.expect(std.mem.find(u8, tty, "retry_with") != null);
+}
+
+test "shell refusal names the shell field's own problem" {
+    const alloc = std.testing.allocator;
+    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
+    // The shape that repeated in a real session: `kind` carried the shell's
+    // name instead of the one value it takes, and `path` was missing. The old
+    // refusal said only "shell must be an object matching its schema", which
+    // names nothing the model can act on. It has to say both things.
+    const decoded = try decode(ctx,
+        \\{"action":"run","command":"echo hi","shell":{"kind":"bash"}}
+    );
+    switch (decoded) {
+        .input => |input| {
+            input.deinit(alloc);
+            return error.TestExpectedRefusal;
+        },
+        .failure => |failure| {
+            defer alloc.free(failure);
+            var parsed = try std.json.parseFromSlice(std.json.Value, alloc, failure, .{});
+            defer parsed.deinit();
+            const problems = parsed.value.object.get("error").?.object.get("problems").?.array.items;
+            try std.testing.expect(problems.len > 0);
+            var mentions_shape = false;
+            var mentions_kind = false;
+            var mentions_path = false;
+            for (problems) |entry| {
+                const text = entry.string;
+                if (std.mem.find(u8, text, "\"kind\":\"executable\"") != null) mentions_shape = true;
+                if (std.mem.find(u8, text, "kind must be the string") != null) mentions_kind = true;
+                if (std.mem.find(u8, text, "path is required") != null) mentions_path = true;
+                try std.testing.expect(std.mem.find(u8, text, "matching its schema") == null);
+            }
+            try std.testing.expect(mentions_shape);
+            try std.testing.expect(mentions_kind);
+            try std.testing.expect(mentions_path);
+        },
+    }
+
+    // A shell object in the shape the schema declares is not refused.
+    const plain = try decode(ctx,
+        \\{"action":"run","command":"echo hi","shell":{"kind":"executable","path":"bash"}}
+    );
+    switch (plain) {
+        .input => |input| {
+            input.deinit(alloc);
+        },
+        .failure => |failure| {
+            defer alloc.free(failure);
+            std.debug.print("plain refused: {s}\n", .{failure});
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+test "shell request correction names the action field a real call got wrong" {
+    const alloc = std.testing.allocator;
+    // The shape that stopped a real turn: the model put the command in
+    // `action` and sent no `command`, so the refusal must name `action` and
+    // say where the command belongs, rather than blaming a `shell` field.
+    const correction = try request_correction(alloc,
+        \\{"action": "gh api graphql -f query='query($owner:String!){repository(owner:$owner){name}}}'", "yield_time_ms": 10000}
+    , false);
+    defer alloc.free(correction);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, correction, .{});
+    defer parsed.deinit();
+    const detail = parsed.value.object.get("error").?.object;
+    try std.testing.expectEqualStrings("invalid_shell_request", detail.get("code").?.string);
+    try std.testing.expect(!detail.get("executed").?.bool);
+    const problems = detail.get("problems").?.array.items;
+    try std.testing.expect(problems.len > 0);
+    const problem = problems[0].string;
+    try std.testing.expect(std.mem.find(u8, problem, "action") != null);
+    try std.testing.expect(std.mem.find(u8, problem, "command") != null);
+    // The refusal must not blame the `shell` field: this call never sent one,
+    // and telling the model to reshape it sent it round the same loop.
+    try std.testing.expect(std.mem.find(u8, problem, "kind") == null);
+    try std.testing.expect(std.mem.find(u8, problem, "shell field") == null);
+
+    // The same command in the right field is not refused for its shape: the
+    // only problem left is the interactive wait this test cannot offer, so
+    // the `action`/`command` message is gone.
+    const repaired = try request_correction(alloc,
+        \\{"action":"run","command":"gh api graphql -f query='query($owner:String!){repository(owner:$owner){name}}}'"}
+    , false);
+    defer alloc.free(repaired);
+    var repaired_parsed = try std.json.parseFromSlice(std.json.Value, alloc, repaired, .{});
+    defer repaired_parsed.deinit();
+    const repaired_problems = repaired_parsed.value.object.get("error").?.object.get("problems").?.array.items;
+    for (repaired_problems) |entry| {
+        try std.testing.expect(std.mem.find(u8, entry.string, "action must be") == null);
+    }
 }
 
 test "shell interact classification follows optional input" {
