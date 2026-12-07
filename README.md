@@ -13,6 +13,17 @@
 
 # fx
 
+## Windows-сборка с Claude Code
+
+Оригинальный FX разрабатывает Vercel Labs. Эта ветка основана на нативном Windows-порте zcg и добавляет работу с подпиской Claude прямо в терминальном интерфейсе FX. [Оригинал FX](https://github.com/vercel-labs/fx) · [Исходный Windows-порт](https://github.com/zcg/fx/tree/798f8ad3b47e48e575e357138ba7be097d931824)
+
+**[Установка на Windows x64](scripts/windows/fx-claude/README.ru.md)** — готовый ZIP или сборка из исходников. После установки откройте PowerShell в папке проекта и запустите `fx-win claude`.
+
+### Что изменилось в этой версии
+
+- **Claude Code внутри FX.** Команда `fx-win claude` использует вход в Claude Code на этом ПК. Историю, инструменты проекта и разрешения ведёт FX. Команда `fx-win claude -c` продолжает разговор. [Изменение](https://github.com/Nick-Chernyak/fx/commit/ac451119c0d7bd657653cbb274d5903cb8d35c6a)
+- **Локальная справка и ручная установка обновлений.** Встроенный промпт использует справку рядом с EXE. Фоновая проверка и команды `upgrade` и `update` больше не обращаются к серверу релизов. Запрос модели по-прежнему обрабатывает Claude. [Изменение](https://github.com/Nick-Chernyak/fx/commit/fe050213fb7a758590f8e4c819c932e57eca2f40)
+
 <div align="center">
 
 **[English](#english) · [中文](#中文)**

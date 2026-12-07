@@ -1,5 +1,7 @@
 # Claude Code in the Windows fx terminal
 
+[Установка на Windows x64 с нуля (на русском)](README.ru.md)
+
 Sign in with the native Windows Claude Code CLI. Open PowerShell in this checkout, build the Windows executable, and install it for your account using Python 3.10 or later.
 
 ```powershell
