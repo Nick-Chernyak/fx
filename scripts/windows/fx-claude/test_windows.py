@@ -117,5 +117,86 @@ class WindowsBridgeTests(unittest.TestCase):
                 self.assertEqual(ctypes.get_last_error(), 87)  # process already gone
 
 
+class WindowsInstallerTests(unittest.TestCase):
+    efforts = {level: {"reasoning_effort": level}
+               for level in ("low", "medium", "high", "xhigh", "max")}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.dest = root / "bin" / "fx-win.exe"
+        self.settings = root / "profile" / "settings.json"
+        self.settings.parent.mkdir()
+        self.backups = self.dest.parent / "fx-claude" / "backups"
+
+    def install(self):
+        return subprocess.run(
+            [sys.executable, Path(__file__).with_name("install.py"),
+             "--binary", sys.executable, "--destination", self.dest,
+             "--profile", self.settings.parent],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_clean_install_and_reinstall(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = json.loads(self.settings.read_bytes())
+        self.assertEqual(settings["models"]["claude-code"], "claude-code")
+        defaults = settings["providers"]["claude-code"]["model_defaults"]
+        self.assertEqual(defaults["reasoning_efforts"], self.efforts)
+
+        # A reinstall should even preserve the user's JSON formatting.
+        original = json.dumps(settings, indent=4).encode()
+        self.settings.write_bytes(original)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.settings.read_bytes(), original)
+        self.assertEqual(list(self.backups.glob("*.bak")), [])
+
+    def test_upgrade_shipped_connection(self):
+        # The provider as it appeared in the original Windows ZIP.
+        legacy = {
+            "protocol": "openai-chat-completions",
+            "base_url": "http://127.0.0.1:1/v1",
+            "auth": {"type": "bearer", "env": "FX_LAB_CLAUDE_BRIDGE_KEY"},
+            "timeouts": {"first_response_ms": 240000, "stall_ms": 240000},
+            "model_defaults": {"context_window": 200000, "max_output_tokens": 16384,
+                               "supports_tool_use": True, "supports_vision": False},
+            "model_metadata": {name: {} for name in ("claude-code", "sonnet", "opus", "haiku")},
+        }
+        local = {"protocol": "openai-chat-completions", "base_url": "http://127.0.0.1:11434/v1",
+                 "auth": {"type": "none"}}
+        settings = {"provider": "local", "effort": "high",
+                    "models": {"claude-code": "sonnet", "local": "qwen"},
+                    "providers": {"local": local, "claude-code": legacy}}
+        original = json.dumps(settings).encode()
+        self.settings.write_bytes(original)
+
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        migrated = json.loads(self.settings.read_bytes())
+        defaults = migrated["providers"]["claude-code"]["model_defaults"]
+        self.assertEqual(defaults.pop("reasoning_efforts"), self.efforts)
+        self.assertEqual(migrated, settings)
+        self.assertEqual([backup.read_bytes() for backup in self.backups.glob("*.bak")],
+                         [original])
+
+    def test_custom_connection_is_preserved(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = json.loads(self.settings.read_bytes())
+        defaults = settings["providers"]["claude-code"]["model_defaults"]
+        defaults.pop("reasoning_efforts")
+        defaults["max_output_tokens"] = 8192
+        original = json.dumps(settings).encode()
+        self.settings.write_bytes(original)
+
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("different settings", result.stderr)
+        self.assertEqual(self.settings.read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()

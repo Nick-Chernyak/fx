@@ -29,5 +29,6 @@ zcg did the native Windows port, including the shell, credential storage, file p
 
 ## Changelog
 
+- **Claude effort levels.** You can pick an effort like `high` in fx and it gets passed to Claude Code. If the first message failed with `unsupported provider option` on an older install, rerun the updated installer.
 - **Claude Code in fx.** Claude answers through the account you're signed in to on this PC. fx keeps the chat history and handles tools and permissions. Come back to the same conversation with `fx-win claude -c`. [Claude integration](https://github.com/Nick-Chernyak/fx/commit/ac451119c0d7bd657653cbb274d5903cb8d35c6a)
 - **Local help, manual updates.** Ask fx about itself and it uses the help that ships beside the EXE. This build skips the release server, even if you run `upgrade` or `update`. To update, install a newer build. [Offline help and update changes](https://github.com/Nick-Chernyak/fx/commit/fe050213fb7a758590f8e4c819c932e57eca2f40)
