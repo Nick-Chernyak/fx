@@ -4153,6 +4153,25 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
 
     var cli_arg_buf: [64][:0]const u8 = undefined;
     const cli_args = if (raw_args.len <= 1) &.{} else try cliArgsFromRaw(raw_args, &cli_arg_buf);
+    if (comptime builtin.target.os.tag == .windows) {
+        if (cli_args.len != 0 and std.mem.eql(u8, cli_args[0], "claude")) {
+            if (cli_args.len == 2 and (std.mem.eql(u8, cli_args[1], "--help") or std.mem.eql(u8, cli_args[1], "-h"))) {
+                try writeStdoutFast("Usage: fx-win claude [fx options] [prompt]\n       fx-win claude ask [options] <prompt>\nOpen the fx interface using the Claude Code login on this PC. Select a model with --model or continue with -c.\n");
+                return;
+            }
+            io_mod.setRawEnviron(raw_env);
+            var threaded = std.Io.Threaded.init(processAllocator(), processIoOptions(argsFromRaw(raw_args), environBlockFromRaw(raw_env)));
+            defer threaded.deinit();
+            io_mod.setIo(threaded.io());
+            const code = @import("core/cli/windows_claude.zig").run(threaded.io(), processAllocator(), cli_args[1..]) catch |err| {
+                try writeStderrFast("fx: could not start the local Claude launcher. Check fx-claude/python.path beside the executable. ");
+                try writeStderrFast(@errorName(err));
+                try writeStderrFast("\n");
+                exitFast(1);
+            };
+            exitFast(code);
+        }
+    }
     if (command_runner.isForegroundSessionInvocation(cli_args)) {
         io_mod.setRawEnviron(raw_env);
         const process_args = argsFromRaw(raw_args);
@@ -4342,6 +4361,7 @@ fn writeTopLevelHelpFast(raw_env: RawEnviron) !void {
         style,
     );
     try writeStdoutFast(text);
+    if (comptime builtin.target.os.tag == .windows) try writeStdoutFast("\n  fx-win claude [fx options]   Open fx using your Windows Claude Code login.\n");
 }
 
 fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_args: []const [:0]const u8) !void {

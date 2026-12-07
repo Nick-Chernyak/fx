@@ -44,6 +44,9 @@ pub const Headers = struct {
     /// is unset or empty, and with `InvalidConfiguredProviderHeader` when its
     /// value could not travel in a header.
     pub fn resolve(alloc: Allocator, definition: *const definitions.Definition) !Headers {
+        if (comptime @import("builtin").target.os.tag == .windows) {
+            try checkClaudeCredential(definition, io.getenv("FX_LAB_CLAUDE_PORT") != null);
+        }
         const list = try alloc.alloc(std.http.Header, definition.headers.len + 1);
         var headers: Headers = .{ .list = list[0..0], .storage = list };
         errdefer {
@@ -155,7 +158,10 @@ fn post(
     consume: ConsumeFn,
     wait: *request_deadlines.Wait,
 ) !streams.Result {
-    const url = try definition.request_url(alloc);
+    const url = if (comptime @import("builtin").target.os.tag == .windows)
+        try localClaudeUrl(alloc, definition, io.getenv("FX_LAB_CLAUDE_PORT"))
+    else
+        try definition.request_url(alloc);
     defer alloc.free(url);
     const authorization = if (token) |value| try alloc.print("Bearer {s}", .{value}) else null;
     defer if (authorization) |value| secret.zeroAndFree(alloc, value);
@@ -437,4 +443,51 @@ fn testParseAllocations(alloc: Allocator) !void {
 
 test "model list parsing releases its ids on any allocation failure" {
     try std.testing.checkAllAllocationFailures(@import("../core/shared/testing_allocator.zig").no_resize, testParseAllocations, .{});
+}
+
+/// The saved URL identifies the local connection across sessions. A listening
+/// socket belongs to one launcher and exists only for that fx process.
+fn localClaudeUrl(alloc: Allocator, definition: *const definitions.Definition, port_text: ?[]const u8) ![]u8 {
+    try checkClaudeCredential(definition, port_text != null);
+    if (definition.auth != .bearer or !std.ascii.eqlIgnoreCase(definition.auth.bearer, bridge_key_env))
+        return definition.request_url(alloc);
+    const raw = port_text orelse return error.ClaudeLauncherRequired;
+    if (raw.len == 0 or raw.len > 5) return error.InvalidClaudePort;
+    for (raw) |byte| if (!std.ascii.isDigit(byte)) return error.InvalidClaudePort;
+    const port = std.fmt.parseUnsigned(u16, raw, 10) catch return error.InvalidClaudePort;
+    if (port == 0) return error.InvalidClaudePort;
+    return alloc.print("http://127.0.0.1:{d}/v1/chat/completions", .{port});
+}
+
+const bridge_key_env = "FX_LAB_CLAUDE_BRIDGE_KEY";
+
+fn checkClaudeCredential(definition: *const definitions.Definition, launched: bool) !void {
+    for (definition.headers) |header| {
+        if (std.ascii.eqlIgnoreCase(header.env, bridge_key_env)) return error.InvalidClaudeConnection;
+    }
+    const uses_key = definition.auth == .bearer and std.ascii.eqlIgnoreCase(definition.auth.bearer, bridge_key_env);
+    const is_claude = std.mem.eql(u8, definition.id, "claude-code");
+    if (!uses_key and !(is_claude and launched)) return;
+    if (!is_claude or !uses_key or !std.mem.eql(u8, definition.base_url, "http://127.0.0.1:1/v1") or
+        definition.protocol != .@"openai-chat-completions" or definition.headers.len != 0 or definition.fetch_models)
+        return error.InvalidClaudeConnection;
+}
+
+test "local Claude transport requires a loopback sentinel and a numeric per-launch port" {
+    var def: definitions.Definition = .{ .id = "claude-code", .base_url = "http://127.0.0.1:1/v1",
+        .protocol = .@"openai-chat-completions", .auth = .{ .bearer = "FX_LAB_CLAUDE_BRIDGE_KEY" } };
+    const alloc = std.testing.allocator;
+    const url = try localClaudeUrl(alloc, &def, "42123");
+    defer alloc.free(url);
+    try std.testing.expectEqualStrings("http://127.0.0.1:42123/v1/chat/completions", url);
+    try std.testing.expectError(error.ClaudeLauncherRequired, localClaudeUrl(alloc, &def, null));
+    try std.testing.expectError(error.InvalidClaudePort, localClaudeUrl(alloc, &def, "host"));
+    try std.testing.expectError(error.InvalidClaudePort, localClaudeUrl(alloc, &def, "65536"));
+    def.base_url = "https://example.invalid/v1";
+    try std.testing.expectError(error.InvalidClaudeConnection, localClaudeUrl(alloc, &def, "42123"));
+    def.id = "unrelated";
+    try std.testing.expectError(error.InvalidClaudeConnection, localClaudeUrl(alloc, &def, "42123"));
+    def.auth = .none;
+    def.headers = &.{.{ .name = "X-Example", .env = "fx_lab_claude_bridge_key" }};
+    try std.testing.expectError(error.InvalidClaudeConnection, checkClaudeCredential(&def, true));
 }

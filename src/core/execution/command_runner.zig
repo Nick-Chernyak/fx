@@ -56,12 +56,16 @@ const ai_agent_env = "AI_AGENT";
 const ai_agent_name = "fx";
 
 pub fn applyAgentEnvironment(environment: *std.process.Environ.Map) !void {
+    if (comptime builtin.target.os.tag == .windows) {
+        _ = environment.swapRemove("FX_LAB_CLAUDE_BRIDGE_KEY");
+        _ = environment.swapRemove("FX_LAB_CLAUDE_PORT");
+    }
     try environment.put(ai_agent_env, ai_agent_name);
 }
 
 fn applyCommandEnvironment(environment: *std.process.Environ.Map, cfg: Config) !void {
-    try applyAgentEnvironment(environment);
     for (cfg.extra_environment) |variable| try environment.put(variable.name, variable.value);
+    try applyAgentEnvironment(environment);
 }
 
 pub const CallbackProjection = enum {
