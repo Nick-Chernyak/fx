@@ -554,7 +554,8 @@ pub const Session = struct {
         // An import that staged blobs already has its folder.
         const dir = if (session.staged) |staged| staged else try session.makeStaging(tmp);
         session.staged = null;
-        errdefer s.closeDir(dir);
+        var dir_open = true;
+        errdefer if (dir_open) s.closeDir(dir);
         {
             const blobs = s.ensureDir(dir, "blobs") catch |io_err| return storage.ioFault(io_err);
             defer s.closeDir(blobs);
@@ -597,6 +598,8 @@ pub const Session = struct {
                 lock_open = false;
                 log.close();
                 log_open = false;
+                s.closeDir(dir);
+                dir_open = false;
                 try session.publishRename(tmp);
                 const reopened_dir = s.openDir(env.root, session.identity.id) catch |io_err| {
                     return storage.ioFault(io_err);
@@ -2412,11 +2415,15 @@ fn collectChildren(env: *const Env, dir: storage.Dir, out: *std.ArrayList([]u8))
     while (true) {
         const line = (reader.next() catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => break, // a damaged log still deletes; its later children are not found
+            // The unread remainder can still register owned children.
+            else => return error.Io,
         }) orelse break;
         if (line.header.kind != .child_spawned) continue;
         _ = arena.reset(.retain_capacity);
-        const body = schema.parseBody(arena.allocator(), .child_spawned, line.body()) catch continue;
+        const body = schema.parseBody(arena.allocator(), .child_spawned, line.body()) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Io,
+        };
         const child = body.child_spawned.child;
         for (out.items) |known| {
             if (std.mem.eql(u8, known, child)) break;

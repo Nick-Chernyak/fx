@@ -284,6 +284,7 @@ pub fn Handlers(comptime App: type) type {
                 .quit = commandQuit,
                 .clear_screen = commandClearScreen,
                 .new_session = commandNewSession,
+                .delete_session = commandDeleteSession,
                 .launch_instance = commandLaunchInstance,
                 .close_instance = commandCloseInstance,
                 .show_agents = commandShowAgents,
@@ -441,6 +442,14 @@ pub fn Handlers(comptime App: type) type {
         fn commandNewSession(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             try app.newSession(agents.screenAgentOf(app));
+        }
+
+        fn commandDeleteSession(ctx: *anyopaque, rest: []const u8) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime !runtime_profile.allows(App, .durable_sessions)) {
+                return app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = "Saved sessions are managed by the embedding SDK on this host." }, true);
+            }
+            try app_session_runtime.Runtime(App).deleteCurrentSession(app, agents.screenAgentOf(app), rest);
         }
 
         /// `/launch [profile]` starts another instance on the host with a

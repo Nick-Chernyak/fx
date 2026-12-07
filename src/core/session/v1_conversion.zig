@@ -284,7 +284,7 @@ pub fn strayChildren(alloc: Allocator, home: []const u8, stop: anytype, complete
 
 /// The parent v1's child `id` names in `subagent/owner.json`, or in
 /// schema 3's `subagent/control.json`; null when it names none. Owned.
-fn parentOf(store: *session_store.Store, alloc: Allocator, id: []const u8) !?[]u8 {
+pub fn parentOf(store: *session_store.Store, alloc: Allocator, id: []const u8) !?[]u8 {
     var dir = (try openMemberDir(store, id)) orelse return null;
     defer dir.close();
     var subagent = (try io_mod.openRealDirIfPresent(&dir, subagent_dir)) orelse return null;
@@ -467,6 +467,41 @@ pub fn hasFolder(home: []const u8, id: []const u8) !bool {
         error.FileNotFound => false,
         else => err,
     };
+    return true;
+}
+
+/// A destructive operation on a case-insensitive filesystem must still
+/// require the exact id. Check the directory entry, even for an old
+/// snapshot too large to read for its id.
+pub fn hasExactFolder(store: session_store.Store, alloc: Allocator, id: []const u8) !bool {
+    var dirs = store.readOnlyCandidates();
+    while (try dirs.nextId(alloc, null)) |name| {
+        defer alloc.free(name);
+        if (std.mem.eql(u8, name, id)) return true;
+    }
+    return false;
+}
+
+pub fn lockForDelete(alloc: Allocator, store: *session_store.Store, id: []const u8) !?Locked {
+    if (!try hasExactFolder(store.*, alloc, id)) return error.InvalidSessionId;
+    return lockMember(alloc, store, id, io_mod.milliTimestamp(), 0);
+}
+
+pub const delete_metadata = ".fx-deleting-session.json";
+
+/// A crash after retiring a Windows session's metadata but before moving
+/// its folder may leave it outside the listing. Restore that marker under
+/// its writer lock so a retry can identify and lock the ordinary family.
+pub fn restoreDeleteMetadata(alloc: Allocator, store: *session_store.Store, id: []const u8) !bool {
+    var member = (try lockForDelete(alloc, store, id)) orelse return false;
+    defer releaseLocked(alloc, &member);
+    const dir = member.dir.dir;
+    const stat = dir.statFile(io_mod.getIo(), delete_metadata, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    if (stat.kind != .file) return error.DurablePathUnsafe;
+    try std.Io.Dir.renamePreserve(dir, delete_metadata, dir, "session.json", io_mod.getIo());
     return true;
 }
 

@@ -307,6 +307,8 @@ pub const Manager = struct {
                 break :blk resolved.?;
             },
         };
+        const admission = try m.sessionAdmission(.shared, options.lock_wait_ms orelse m.env.options.lock_wait_ms);
+        defer m.env.s.closeFile(admission);
         const inner = session_mod.openResume(&m.env, .{
             .id = id,
             .workspace = options.workspace,
@@ -496,26 +498,95 @@ pub const Manager = struct {
     /// rename to `.trash`, the index tombstone, and the purge. fx removes
     /// the matching terminal folders (D13).
     pub fn delete(m: *Manager, id: []const u8) DeleteError!void {
-        try checkId(id);
-        if (!try readyToRead(m)) return error.NotFound;
-        return m.deleteDepth(id, 0);
+        return m.deleteFamily(id, false, null);
     }
 
-    fn deleteDepth(m: *Manager, id: []const u8, depth: usize) DeleteError!void {
-        const children = try session_mod.childrenOf(&m.env, id);
-        defer {
-            for (children) |c| m.gpa.free(c);
-            m.gpa.free(children);
-        }
-        if (depth < 8) for (children) |child| {
-            m.deleteDepth(child, depth + 1) catch |err| switch (err) {
-                error.NotFound => {},
-                else => return err,
-            };
+    pub const Removed = struct {
+        context: *anyopaque,
+        prepare: *const fn (*anyopaque, []const []const u8) DeleteError!void,
+        notify: *const fn (*anyopaque, []const u8) void,
+    };
+
+    /// Delete only a root and its own children. Notify the host after each
+    /// removal so it can discard that session's files outside the manager.
+    pub fn deleteRoot(m: *Manager, id: []const u8, removed: Removed) DeleteError!void {
+        return m.deleteFamily(id, true, removed);
+    }
+
+    // Each call opens its own file description. Shared admissions allow
+    // concurrent resumes; the exclusive one keeps a new writer from opening
+    // between our Busy check and the directory rename on Windows.
+    fn sessionAdmission(m: *Manager, mode: std.Io.File.Lock, wait_ms: u64) (error{Busy} || storage.IoFault)!storage.File {
+        const s = m.env.s;
+        const name = ".session-access.lock";
+        const file = s.openFile(m.env.root, name, .read_write) catch |err| switch (err) {
+            error.NotFound => s.createFile(m.env.root, name) catch |create_err| switch (create_err) {
+                error.AlreadyExists => s.openFile(m.env.root, name, .read_write) catch |io_err| return storage.ioFault(io_err),
+                else => return storage.ioFault(create_err),
+            },
+            else => return storage.ioFault(err),
         };
-        try session_mod.trashSession(&m.env, id);
-        m.catalog().del(id, m.nowMs()) catch m.indexStale(id);
-        try session_mod.purgeTrashed(&m.env, id);
+        errdefer s.closeFile(file);
+        var waited: u64 = 0;
+        while (!(s.tryLockMode(file, mode) catch |err| return storage.ioFault(err))) {
+            if (waited >= wait_ms) return error.Busy;
+            s.io.sleep(.fromMilliseconds(5), .awake) catch return error.Busy;
+            waited += 5;
+        }
+        return file;
+    }
+
+    fn deleteFamily(m: *Manager, id: []const u8, root_only: bool, removed: ?Removed) DeleteError!void {
+        try checkId(id);
+        if (!try readyToRead(m)) return error.NotFound;
+        const admission = try m.sessionAdmission(.exclusive, m.env.options.lock_wait_ms);
+        defer m.env.s.closeFile(admission);
+        if (!try m.ownsSession(id, null, root_only)) return error.NotFound;
+        var arena = std.heap.ArenaAllocator.init(m.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var ids: std.array_hash_map.String(void) = .empty;
+        try ids.put(a, id, {});
+        var index: usize = 0;
+        while (index < ids.count()) : (index += 1) {
+            const parent = ids.keys()[index];
+            if (try session_mod.isBusy(&m.env, parent)) return error.Busy;
+            const children = try session_mod.childrenOf(&m.env, parent);
+            defer {
+                for (children) |child| m.gpa.free(child);
+                m.gpa.free(children);
+            }
+            for (children) |child| {
+                if (!ids.contains(child) and try m.ownsSession(child, parent, false))
+                    try ids.put(a, try a.dupe(u8, child), {});
+            }
+        }
+        if (removed) |observer| try observer.prepare(observer.context, ids.keys());
+        while (index > 0) {
+            index -= 1;
+            const member = ids.keys()[index];
+            try session_mod.trashSession(&m.env, member);
+            m.catalog().del(member, m.nowMs()) catch m.indexStale(member);
+            if (removed) |observer| observer.notify(observer.context, member);
+            try session_mod.purgeTrashed(&m.env, member);
+        }
+    }
+
+    // A fork can contain the source's old child_spawned lines. Only the
+    // immutable identity of the named child proves that this parent owns it.
+    fn ownsSession(m: *Manager, id: []const u8, parent: ?[]const u8, root_only: bool) DeleteError!bool {
+        var first = session_mod.readPage(&m.env, m.gpa, id, .start, .forward, 1) catch |err| switch (err) {
+            error.NotFound => return false,
+            else => |other| return other,
+        };
+        defer first.deinit();
+        if (first.entries.len != 1) return error.Io;
+        const body = first.entries[0].body orelse return error.Io;
+        if (body != .session_created) return error.Io;
+        const created = body.session_created;
+        if (!std.mem.eql(u8, created.id, id)) return false;
+        if (parent) |owner| return created.role == .child and std.mem.eql(u8, created.parent orelse return false, owner);
+        return !root_only or created.role == .root;
     }
 
     /// Doctor: checks every line and snapshot of one session.
@@ -1238,7 +1309,25 @@ const api_tests = struct {
         for (ids) |id| try testing.expect(!std.mem.eql(u8, id, c_id));
 
         try testing.expectError(error.Busy, m.delete(p_id));
+        {
+            var child_after_refusal = try m.peek(gpa, c_id);
+            defer child_after_refusal.deinit(gpa);
+            try testing.expectEqualStrings(p_id, child_after_refusal.parent.?);
+        }
         p.release();
+        const second_fork = try m.openFork(.{ .source = p_id, .at = .{ .turn = 2 }, .workspace = "/w", .host = .app });
+        const second_id = try gpa.dupe(u8, second_fork.id());
+        defer gpa.free(second_id);
+        second_fork.release();
+        try m.delete(second_id);
+        {
+            var live_child = try m.peek(gpa, c_id);
+            defer live_child.deinit(gpa);
+            try testing.expectEqualStrings(p_id, live_child.parent.?);
+            const admission = try m.sessionAdmission(.exclusive, 0);
+            defer m.env.s.closeFile(admission);
+            try testing.expectError(error.Busy, m.openResume(.{ .target = .{ .id = c_id }, .parent = p_id, .workspace = "/w", .host = .child, .lock_wait_ms = 0 }));
+        }
         try m.delete(p_id);
         try testing.expectError(error.NotFound, m.read(gpa, c_id, .start, .forward, 1));
         const after = try listIds(m, .all);

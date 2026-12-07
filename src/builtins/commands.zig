@@ -106,11 +106,13 @@ const session_subcommands = [_]command_specs.SubcommandDoc{
     .{ .usage = "last", .description = "Inspect the current workspace session" },
     .{ .usage = "resume [last|<id>]", .description = "Resume the latest workspace session or a session by id" },
     .{ .usage = "recover <id>", .description = "Copy a recoverable corrupt session into a new session" },
+    .{ .usage = "delete <id> --yes", .description = "Permanently delete a closed session and its owned subagents" },
 };
 
 pub const session_options = [_]command_specs.OptionDoc{
     .{ .flag = "--id <id>", .description = "Inspect a saved session by exact id" },
     .{ .flag = "--tail <1-1000>", .description = "Show only the last turns, each under its own number" },
+    .{ .flag = "--yes", .description = "Confirm permanent deletion with session delete" },
     json_option,
 };
 
@@ -374,8 +376,8 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .session,
         .token = "session",
-        .usage = "session <last|id|id/agent>|--id <id> [--tail <1-1000>] [--json] | session resume [last|<id>] | session recover <id>|--id <id> [--json]",
-        .summary = "Inspect, resume, or recover saved sessions",
+        .usage = "session <last|id|id/agent>|--id <id> [--tail <1-1000>] [--json] | session resume [last|<id>] | session recover <id>|--id <id> [--json] | session delete <id> --yes [--json]",
+        .summary = "Inspect, resume, recover, or delete saved sessions",
         .subcommands = &session_subcommands,
         .options = &session_options,
         .details = &.{
@@ -507,6 +509,7 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
         .{ .kind = .session, .usage = "session <last|id>" },
         .{ .usage = "session resume [last|id]", .summary = "Resume the latest workspace session or a session by id" },
         .{ .usage = "session recover <id>", .summary = "Copy a recoverable corrupt session" },
+        .{ .usage = "session delete <id> --yes", .summary = "Delete a closed session and its owned subagents" },
     } },
     .{ .entries = &.{
         .{ .kind = .login, .usage = "login [vercel|codex|grok] [--api-key]", .summary = "Sign in to a model provider" },
@@ -725,6 +728,7 @@ pub const slash_specs = [_]SlashSpec{
     .{ .kind = .help, .command = "/help", .help_entry = "/help", .completion_description = "show available slash commands", .presentation_category = .general, .show_in_welcome = true },
     .{ .kind = .clear_screen, .command = "/clear", .help_entry = "/clear", .completion_description = "start a fresh conversation while keeping managed processes", .presentation_category = .general, .show_in_welcome = true },
     .{ .kind = .new_session, .command = "/new", .help_entry = "/new", .completion_description = "start a fresh session", .presentation_category = .session, .show_in_welcome = true },
+    .{ .kind = .delete_session, .command = "/delete", .help_entry = "/delete [current-id]", .completion_description = "delete this saved chat after confirming its ID", .presentation_category = .session, .has_args = true, .accepts_payload = true },
     .{ .kind = .reset_session, .command = "/reset", .help_entry = "/reset", .completion_description = "reset the current session context", .presentation_category = .session },
     .{ .kind = .resume_session, .command = "/resume", .help_entry = "/resume", .completion_description = "resume a saved session", .presentation_category = .session },
 
@@ -840,6 +844,7 @@ test "built-in slash commands register exact active order" {
         "/help",
         "/clear",
         "/new",
+        "/delete",
         "/reset",
         "/resume",
         "/launch",

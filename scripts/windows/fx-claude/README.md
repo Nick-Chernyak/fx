@@ -20,7 +20,7 @@ claude auth login --claudeai
 
 ## Install from the ZIP
 
-Download and extract the [Windows x64 ZIP](https://github.com/Nick-Chernyak/fx/releases/download/windows-claude-vision-1/fx-win-windows-x64.zip). Open PowerShell in the folder containing `install.py` and `fx-win.exe` and run the installer.
+Download and extract the [Windows x64 ZIP](https://github.com/Nick-Chernyak/fx/releases/download/windows-claude-session-delete-1/fx-win-windows-x64.zip). Open PowerShell in the folder containing `install.py` and `fx-win.exe` and run the installer.
 
 ```powershell
 py -3 .\install.py --binary .\fx-win.exe
@@ -53,5 +53,9 @@ $fx = Join-Path $env:USERPROFILE '.local\bin\fx-win.exe'
 If you want to type `fx-win` from anywhere, add `%USERPROFILE%\.local\bin` to your user `Path` and open a new PowerShell window. Run `fx-win claude -c` to pick up your last chat, or `fx-win claude ask "Explain this project"` for a one-off question.
 
 Want to show Claude a screenshot? Press `Win+Shift+S`, take the shot, then type `/paste` in fx and press Enter. For a file, use `/image "my screenshot.png"` instead. When you see `[Image #1]`, type your question beside it and send.
+
+To delete the current saved chat, type `/delete`, then enter the confirmation with its ID. fx opens a fresh chat. From PowerShell, use `fx-win sessions` to find a chat and `fx-win session delete <id> --yes` to remove it. Close that chat first if it's open in another terminal.
+
+Deleting a chat also removes the sessions of its subagents. Forks keep their own conversations. Prompts you can recall with the Up arrow belong to the workspace's separate input history.
 
 The offline guide lives in `fx-claude\fx-help.txt` beside the executable. This build skips fx release checks. To update, run the installer again with a newer ZIP or a fresh build.

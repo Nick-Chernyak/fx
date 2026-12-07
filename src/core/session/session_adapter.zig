@@ -263,20 +263,27 @@ pub const Store = struct {
 
     /// Removes the folders of `id` outside the manager; `why` names the
     /// caller in the trace.
-    fn removeFiles(store: *Store, id: []const u8, why: []const u8) void {
+    fn removeFiles(store: *Store, id: []const u8, why: []const u8) bool {
+        var complete = true;
         for (outside_folders) |root_name| {
             var root = (store.openProfileFolder(root_name) catch |err| {
                 debug_trace.logf("session", "event=sessions_v2_files_kept session={s} root={s} why={s} err={s}", .{ id, root_name, why, @errorName(err) });
+                complete = false;
                 continue;
             }) orelse continue;
             defer root.close();
-            if (root.dir.statFile(io_mod.getIo(), id, .{ .follow_symlinks = false })) |_| {} else |_| continue;
+            _ = root.dir.statFile(io_mod.getIo(), id, .{ .follow_symlinks = false }) catch |err| {
+                if (err != error.FileNotFound) complete = false;
+                continue;
+            };
             root.dir.deleteTree(io_mod.getIo(), id) catch |err| {
                 debug_trace.logf("session", "event=sessions_v2_files_kept session={s} root={s} why={s} err={s}", .{ id, root_name, why, @errorName(err) });
+                complete = false;
                 continue;
             };
             debug_trace.logf("session", "event=sessions_v2_files_removed session={s} root={s} why={s}", .{ id, root_name, why });
         }
+        return complete;
     }
 
     /// Copies the folders of `from` outside the manager to `to`, root by
@@ -459,6 +466,130 @@ pub fn commandError(err: anyerror) CommandError {
         },
     };
 }
+
+/// Deletes the exact saved root and the subagents it owns. The manager
+/// checks the whole tree for writers before removing any member. Older
+/// chats that only exist in v1 use that store's family locks directly.
+pub fn deleteSession(store: *Store, alloc: Allocator, id: []const u8) !void {
+    try session_layout.validateSessionId(id);
+    if (id[0] == '.' or std.ascii.eqlIgnoreCase(id, "index.lock") or std.ascii.eqlIgnoreCase(id, "index.jsonl")) return error.InvalidSessionId;
+    var cleanup = DeleteFiles{ .store = store, .alloc = alloc };
+    defer cleanup.deinit();
+    const removed_legacy = try v1_conversion.hasFolder(store.home, id) and try cleanup.deleteLegacyRoot(id);
+    if (!removed_legacy) try store.manager.deleteRoot(id, .{ .context = &cleanup, .prepare = DeleteFiles.prepare, .notify = DeleteFiles.removed });
+    if (!cleanup.complete) return error.SessionFilesRetained;
+}
+
+const DeleteFiles = struct {
+    store: *Store,
+    alloc: Allocator,
+    legacy: ?session_store.Store = null,
+    locked: std.ArrayList(v1_conversion.Locked) = .empty,
+    complete: bool = true,
+
+    fn deinit(d: *DeleteFiles) void {
+        for (d.locked.items) |*member| v1_conversion.releaseLocked(d.alloc, member);
+        d.locked.deinit(d.alloc);
+        if (d.legacy) |*legacy| legacy.deinit(d.alloc);
+    }
+
+    fn prepare(context: *anyopaque, ids: []const []const u8) sm.DeleteError!void {
+        const d: *DeleteFiles = @ptrCast(@alignCast(context));
+        d.removeLegacy(ids) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.SessionBusy => error.Busy,
+            error.InvalidSessionId => error.InvalidArgument,
+            else => error.Io,
+        };
+    }
+
+    fn deleteLegacyRoot(d: *DeleteFiles, id: []const u8) !bool {
+        d.legacy = try session_store.Store.initReadOnlyFromHome(d.alloc, d.store.home, "/");
+        const old = &d.legacy.?;
+        if (!try v1_conversion.hasExactFolder(old.*, d.alloc, id)) return error.SessionNotFound;
+        if (holdsV2(d.store, d.alloc, id)) return false;
+        var kind = try v1_conversion.kindOf(old, d.alloc, id);
+        if (comptime builtin.target.os.tag == .windows) {
+            if (kind == .absent and try v1_conversion.restoreDeleteMetadata(d.alloc, old, id))
+                kind = try v1_conversion.kindOf(old, d.alloc, id);
+        }
+        if (kind != .root) return error.SessionNotFound;
+        {
+            var family = v1_conversion.lockFamily(d.alloc, old, id, 0, &d.store.problem) catch |err| switch (err) {
+                error.SessionNotFound => if (holdsV2(d.store, d.alloc, id)) return false else return err,
+                else => return err,
+            };
+            defer family.release();
+            if (holdsV2(d.store, d.alloc, id)) return false;
+            var partial = false;
+            for (family.members.items[1..]) |member| {
+                if (!try v1_conversion.hasExactFolder(old.*, d.alloc, member.id)) return error.InvalidSessionFormat;
+                const parent = try v1_conversion.parentOf(old, d.alloc, member.id) orelse return error.InvalidSessionFormat;
+                defer d.alloc.free(parent);
+                if (!std.mem.eql(u8, parent, id)) return error.InvalidSessionFormat;
+                if (holdsV2(d.store, d.alloc, member.id)) partial = true;
+            }
+            for (family.absent.items) |child_id| if (holdsV2(d.store, d.alloc, child_id)) {
+                partial = true;
+            };
+            if (!partial) {
+                d.locked = family.members;
+                family.members = .empty;
+                try d.retireLocked(true);
+                return true;
+            }
+        }
+        // A previous conversion may have published children before it
+        // stopped. Finish it so the manager can delete the entire family.
+        var conversion: Conversion = .{ .store = d.store, .alloc = d.alloc, .host = .app, .started = io_mod.nanoTimestamp() };
+        defer conversion.deinit();
+        _ = try conversion.family(id, 0);
+        return false;
+    }
+
+    fn removeLegacy(d: *DeleteFiles, ids: []const []const u8) !void {
+        for (ids) |id| {
+            if (!try v1_conversion.hasFolder(d.store.home, id)) continue;
+            if (d.legacy == null) d.legacy = try session_store.Store.initReadOnlyFromHome(d.alloc, d.store.home, "/");
+            try d.locked.ensureUnusedCapacity(d.alloc, 1);
+            if (try v1_conversion.lockForDelete(d.alloc, &d.legacy.?, id)) |member| d.locked.appendAssumeCapacity(member);
+        }
+        try d.retireLocked(false);
+    }
+
+    fn retireLocked(d: *DeleteFiles, remove_side_files: bool) !void {
+        var i = d.locked.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (comptime builtin.target.os.tag == .windows) {
+                // A folder containing an open lock file cannot move on
+                // Windows. Retire its resume metadata under the lock first;
+                // an old FX waiting for that lock can no longer resume it.
+                const dir = d.locked.items[i].dir.dir;
+                const retired = v1_conversion.delete_metadata;
+                std.Io.Dir.renamePreserve(dir, "session.json", dir, retired, io_mod.getIo()) catch |err| switch (err) {
+                    error.FileNotFound => _ = try dir.statFile(io_mod.getIo(), retired, .{ .follow_symlinks = false }),
+                    else => return err,
+                };
+                var member = d.locked.pop().?;
+                member.lock.release();
+                member.dir.close();
+                defer d.alloc.free(member.id);
+                if (!v1_conversion.removeFolder(&d.legacy.?, member.id, "user-deleted")) return error.Io;
+                if (remove_side_files) removed(d, member.id);
+            } else {
+                const id = d.locked.items[i].id;
+                if (!v1_conversion.removeFolder(&d.legacy.?, id, "user-deleted")) return error.Io;
+                if (remove_side_files) removed(d, id);
+            }
+        }
+    }
+
+    fn removed(context: *anyopaque, id: []const u8) void {
+        const d: *DeleteFiles = @ptrCast(@alignCast(context));
+        if (!d.store.removeFiles(id, "user-deleted")) d.complete = false;
+    }
+};
 
 /// A saved root session as v1's state, read without its lock while another
 /// process may hold it (D37), for `fx session {id}`: every turn, with each
@@ -2083,7 +2214,7 @@ pub const Session = struct {
             page.deinit();
             return;
         }
-        self.store.removeFiles(self.id(), "unsaved");
+        _ = self.store.removeFiles(self.id(), "unsaved");
     }
 
     fn destroyInner(self: *Session) void {
@@ -10748,6 +10879,42 @@ test "-c opens the session v1 remembers while v2 has none, and --resume last the
             },
         }
     }
+}
+
+test "session delete removes an exact legacy root without resurrecting it or its neighbor" {
+    const alloc = testing.allocator;
+    var t: TestHome = undefined;
+    try t.init();
+    defer t.deinit();
+    var v1 = try V1Home.init(&t);
+    defer v1.deinit();
+    const ids = try v1.fixture("plain", 2);
+
+    for (Store.outside_folders) |folder| {
+        var root = try t.store.makeProfileFolder(folder);
+        defer root.close();
+        for (ids) |id| {
+            var side = try io_mod.openOrCreateVerifiedPrivateDir(&root, id);
+            side.close();
+        }
+    }
+    if (comptime builtin.target.os.tag == .windows) {
+        const from = try v1.sessionPath(ids[0], "session.json");
+        const marker = try v1.sessionPath(ids[0], v1_conversion.delete_metadata);
+        try std.Io.Dir.renamePreserve(t.tmp.dir, from, t.tmp.dir, marker, io_mod.getIo());
+    }
+    try deleteSession(&t.store, alloc, ids[0]);
+    for (Store.outside_folders) |folder| {
+        try testing.expect(!pathExists(&t, &.{ ".fx", folder, ids[0] }));
+        try testing.expect(pathExists(&t, &.{ ".fx", folder, ids[1] }));
+    }
+    try testing.expect(!try v1_conversion.hasFolder(t.store.home, ids[0]));
+    try testing.expect(try v1_conversion.hasFolder(t.store.home, ids[1]));
+    try testing.expectError(error.SessionNotFound, readSession(&t.store, alloc, ids[0]));
+    var remaining = try listPage(&t.store, alloc, null, null, 10);
+    defer remaining.deinit(alloc);
+    try testing.expectEqual(@as(usize, 1), remaining.summaries.items.len);
+    try testing.expectEqualStrings(ids[1], remaining.summaries.items[0].id);
 }
 
 test "the picker's listing orders v2 sessions and v1's unconverted ones newest first together (D61)" {

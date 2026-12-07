@@ -373,8 +373,12 @@ pub const Storage = struct {
     /// Takes an exclusive `flock` without waiting. Returns false if another
     /// open file description holds it. The kernel releases it on process exit.
     pub fn tryLock(s: Storage, file: File) Error!bool {
+        return s.tryLockMode(file, .exclusive);
+    }
+
+    pub fn tryLockMode(s: Storage, file: File, mode: Io.File.Lock) Error!bool {
         try s.alive();
-        return file.handle.tryLock(s.io, .exclusive) catch |err| translate(err);
+        return file.handle.tryLock(s.io, mode) catch |err| translate(err);
     }
 
     pub fn unlock(s: Storage, file: File) void {
@@ -452,10 +456,14 @@ pub const Storage = struct {
         try s.alive();
         try s.mutate();
         assertComponent(name);
-        // Windows refuses to delete a READONLY entry, and a session folder holds
-        // blobs, which are READONLY on purpose. The attribute is cleared through
-        // the tree first, so the delete below sees ordinary entries.
+        // Modern NTFS unlinks a read-only blob without changing its other
+        // hard links (for example a fork's copy). Older file systems can
+        // require clearing the attribute first.
         if (comptime !modeIsEnforced) {
+            if (dir.handle.deleteTree(s.io, name)) |_| return else |err| switch (err) {
+                error.AccessDenied, error.PermissionDenied => {},
+                else => return translate(err),
+            }
             clearReadOnlyTree(s.io, dir, name) catch |err| return translate(err);
         }
         dir.handle.deleteTree(s.io, name) catch |err| return translate(err);
@@ -530,8 +538,12 @@ fn assertComponent(name: []const u8) void {
 /// A name that is not there is left alone: the delete that follows reports it,
 /// and this pass exists only to remove an obstacle the delete cannot pass.
 fn clearReadOnlyTree(io: Io, dir: Dir, name: []const u8) !void {
+    if (isReparsePoint(io, dir, name) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    }) return;
     clearReadOnlyAttribute(io, dir, name) catch return;
-    const opened = dir.handle.openDir(io, name, .{ .iterate = true, .follow_symlinks = true }) catch |err| switch (err) {
+    const opened = openDirRefusingOutside(io, dir, name) catch |err| switch (err) {
         // A file, or a name that is not a folder, has no tree beneath it.
         error.NotDir, error.FileNotFound => return,
         else => return err,
@@ -542,7 +554,10 @@ fn clearReadOnlyTree(io: Io, dir: Dir, name: []const u8) !void {
     while (try iterator.next(io)) |entry| {
         switch (entry.kind) {
             .directory => clearReadOnlyTree(io, child, entry.name) catch {},
-            else => clearReadOnlyAttribute(io, child, entry.name) catch {},
+            .file => if (!(isReparsePoint(io, child, entry.name) catch true)) {
+                clearReadOnlyAttribute(io, child, entry.name) catch {};
+            },
+            else => {},
         }
     }
 }

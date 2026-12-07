@@ -34,7 +34,7 @@ import {
   startFakeGateway,
   tokenPassCatalog,
 } from "./tmux-helpers";
-import { onlySessionId, savedSession, savedText, sessionDir } from "./saved-sessions";
+import { copyV1Fixture, onlySessionId, savedSession, savedText, sessionDir } from "./saved-sessions";
 import {
   codexBreakdownBody,
   codexProfileBody,
@@ -462,19 +462,21 @@ With --prompt-permissions, JSON and quiet requests may prompt on stderr only whe
   );
 
   test(
-    "fx session help documents inspect resume and recover",
+    "fx session help documents inspect, resume, recover, and delete",
     async () => {
       for (const args of [
         ["session", "--help"],
         ["session", "resume", "--help"],
+        ["session", "delete", "--help"],
       ]) {
         const r = await runFx(args);
         expect(r.code).toBe(0);
         expect(r.stderr).toBe("");
-        expect(r.stdout).toContain("Inspect, resume, or recover saved sessions");
+        expect(r.stdout).toContain("Inspect, resume, recover, or delete saved sessions");
         expect(r.stdout).toContain("session <last|id|id/agent>|--id <id> [--tail <1-1000>]");
         expect(r.stdout).toContain("session resume [last|<id>]");
         expect(r.stdout).toContain("session recover <id>|--id <id>");
+        expect(r.stdout).toContain("session delete <id> --yes");
         // Sessions convert on open; there is nothing to migrate by hand.
         expect(r.stdout).not.toContain("migrate");
         expect(r.stdout).not.toContain("--allow-large");
@@ -1363,6 +1365,65 @@ describe("cli: status", () => {
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  }, TIMEOUT);
+
+  test("fx session delete requires confirmation and leaves other saved chats available", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fx-delete-chat-"));
+    const gateway = startFakeGateway([fakeGatewayFinalText("FIRST"), fakeGatewayFinalText("SECOND")]);
+    try {
+      const options = {
+        cwd: root,
+        env: {
+          HOME: root,
+          FX_HOME: join(root, "profile"),
+          FX_PROVIDER: "gateway",
+          FX_MODEL: FAKE_GATEWAY_MODEL,
+          FX_DISABLE_KEYCHAIN: "1",
+          FX_AUTO_UPGRADE: "0",
+          AI_GATEWAY_API_KEY: "local-test-key",
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_GATEWAY_BASE_URL: gateway.baseUrl,
+          FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+        },
+      };
+      async function save(prompt: string): Promise<string> {
+        const reply = await runFx(["ask", "--ask", "--json", prompt], options);
+        expect(reply.code).toBe(0);
+        return JSON.parse(reply.stdout).session_id;
+      }
+      const keep = await save("Chat to keep");
+      const target = await save("Chat to delete");
+      const preview = await runFx(["session", "delete", target], options);
+      expect(preview.stdout + preview.stderr).toContain("--yes");
+      expect((await runFx(["session", target, "--json"], options)).code).toBe(0);
+      const removed = await runFx(["session", "delete", target, "--yes", "--json"], options);
+      expect(removed.code).toBe(0);
+      expect(JSON.parse(removed.stdout)).toMatchObject({ kind: "session_delete", session_id: target, deleted: true });
+      const list = await runFx(["sessions", "--json"], options);
+      expect(JSON.parse(list.stdout).sessions.map((s: { id: string }) => s.id)).toEqual([keep]);
+      expect((await runFx(["session", target, "--json"], options)).code).toBe(1);
+      expect((await runFx(["session", keep, "--json"], options)).code).toBe(0);
+    } finally {
+      gateway.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, TIMEOUT * 2);
+
+  test("fx session delete retires the original saved chat from an older profile", async () => {
+    const home = createIsolatedTestHome();
+    try {
+      const [target, neighbor] = copyV1Fixture(home, "plain", 2);
+      const options = { cwd: home, env: { HOME: home, FX_HOME: join(home, ".fx"), FX_DISABLE_KEYCHAIN: "1" } };
+      const removal = await runFx(["session", "delete", target!, "--yes"], options);
+      expect(removal.code, removal.stderr).toBe(0);
+      const result = await runFx(["sessions", "--all", "--json"], options);
+      expect(JSON.parse(result.stdout).sessions.map((s: { id: string }) => s.id)).toEqual([neighbor]);
+      expect(existsSync(join(home, ".fx", "sessions", target!))).toBe(false);
+    } finally {
+      cleanupIsolatedTestHome(home);
     }
   }, TIMEOUT);
 

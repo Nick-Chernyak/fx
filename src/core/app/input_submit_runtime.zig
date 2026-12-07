@@ -932,7 +932,7 @@ pub fn SubmitRuntime(comptime App: type) type {
             return .{ .name = "main", .key = "↓" };
         }
 
-        /// `/resume`, `/new`, `/fork`, `/clear`, and `/reset` replace main's
+        /// `/resume`, `/new`, `/delete`, `/fork`, `/clear`, and `/reset` replace main's
         /// session, so they don't run on a subagent's screen. On a
         /// subagent they would swap its saved conversation for a fresh one
         /// that is never saved. Returns true when it refused.
@@ -940,7 +940,7 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (comptime !@hasDecl(App, "subagentOnScreen")) return false;
             if (!app.subagentOnScreen()) return false;
             switch (command.kind) {
-                .new_session, .resume_session, .fork_session, .clear_screen, .reset_session => {},
+                .new_session, .delete_session, .resume_session, .fork_session, .clear_screen, .reset_session => {},
                 else => return false,
             }
             var name_buf: [32]u8 = undefined;

@@ -29,6 +29,7 @@ zcg did the native Windows port, including the shell, credential storage, file p
 
 ## Changelog
 
+- **Delete a saved chat.** Type `/delete` in the chat and follow the confirmation, or use `fx-win session delete <id> --yes` from PowerShell. Use `fx-win sessions` to find the ID.
 - **Screenshots in Claude chats.** Take a screenshot with `Win+Shift+S` and type `/paste` in fx, or attach a file with `/image "my screenshot.png"`. Run the new installer once to turn this on for an older install.
 - **Claude effort levels.** You can pick an effort like `high` in fx and it gets passed to Claude Code. If the first message failed with `unsupported provider option` on an older install, rerun the updated installer.
 - **Claude Code in fx.** Claude answers through the account you're signed in to on this PC. fx keeps the chat history and handles tools and permissions. Come back to the same conversation with `fx-win claude -c`. [Claude integration](https://github.com/Nick-Chernyak/fx/commit/ac451119c0d7bd657653cbb274d5903cb8d35c6a)

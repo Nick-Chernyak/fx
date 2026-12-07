@@ -786,6 +786,56 @@ pub fn Runtime(comptime App: type) type {
             try resetSessionWithBackgroundPolicy(app, agent, .carry_forward);
         }
 
+        fn confirmSessionDelete(app: *App, id: []const u8, rest: []const u8) !bool {
+            if (std.mem.eql(u8, rest, id)) return true;
+            if (rest.len != 0) {
+                try app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = "That ID does not match the current chat. Run /delete to see its ID." }, true);
+                return false;
+            }
+            const body = try app.alloc.print("Permanently delete this chat and its subagent sessions? Their running tasks will stop. Confirm with /delete {s}", .{id});
+            defer app.alloc.free(body);
+            try app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = body }, true);
+            return false;
+        }
+
+        pub fn deleteCurrentSession(app: *App, agent: *AppAgent, rest: []const u8) !void {
+            if (agent.stream.active or !agent.worker.tryHoldTurnStart()) {
+                return app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = "Finish or cancel the current work before deleting this chat." }, true);
+            }
+            defer agent.worker.releaseTurnStartHold();
+            const v2 = agent.session_persistence.v2;
+            if (v2 == null or !v2.?.saved()) {
+                return app.writeDomainNotice(.{ .topic = "session", .tone = .neutral, .body = "This chat has no saved history to delete." }, true);
+            }
+            if (!try confirmSessionDelete(app, v2.?.id(), rest)) return;
+
+            const id = try app.alloc.dupe(u8, v2.?.id());
+            defer app.alloc.free(id);
+            const store = agent.session_persistence.v2_store.?;
+            // Release this root and its owned subagents before taking the store's
+            // deletion lock. The fresh chat is usable even if another fx wins it.
+            try prepareLiveSessionResume(app, agent);
+            agent.session_persistence.switch_stopped_tasks = 0;
+            try installFreshLiveSession(app, agent);
+            try finishLiveSessionResume(app);
+            session_adapter.deleteSession(store, app.alloc, id) catch |err| {
+                if (err == error.SessionFilesRetained) {
+                    return app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = "Deleted the saved chat. Some session files could not be removed. Close any programs using them, then run fx doctor --fix." }, true);
+                }
+                const reason = switch (session_adapter.commandError(err)) {
+                    error.SessionBusy => "the chat or a subagent is open elsewhere",
+                    error.SessionNotFound => "the chat is no longer in saved history",
+                    else => |e| @errorName(e),
+                };
+                const message = try app.alloc.print("Opened a fresh chat. Could not delete {s}: {s}.", .{ id, reason });
+                defer app.alloc.free(message);
+                return app.writeDomainNotice(.{ .topic = "session", .tone = .warning, .body = message }, true);
+            };
+            const message = try app.alloc.print("Deleted saved chat {s}.", .{id});
+            defer app.alloc.free(message);
+            try app.writeDomainNotice(.{ .topic = "session", .tone = .success, .body = message }, true);
+        }
+
         pub fn resetSession(app: *App, agent: *AppAgent) !void {
             try resetSessionWithBackgroundPolicy(app, agent, .stop_forget);
         }
@@ -6782,6 +6832,17 @@ test "v2 ultrafast resume applies process overrides without persisting them" {
         defer durable.deinit(alloc);
         try std.testing.expectEqual(baseline, durable.ultrafast_mode);
     }
+}
+
+test "session delete in the TUI confirms only the current chat's exact ID" {
+    var app = try TestApp.init(std.testing.allocator, "/workspace");
+    defer app.deinit();
+    const rt = Runtime(TestApp);
+    try std.testing.expect(!try rt.confirmSessionDelete(&app, "first", ""));
+    try std.testing.expect(std.mem.endsWith(u8, app.notices.last().?, "/delete first"));
+    try std.testing.expect(!try rt.confirmSessionDelete(&app, "second", "first"));
+    try std.testing.expect(!try rt.confirmSessionDelete(&app, "second", "last"));
+    try std.testing.expect(try rt.confirmSessionDelete(&app, "second", "second"));
 }
 
 test "/fork waits for the turn and a prompt, then opens on the newest prompt (D58)" {

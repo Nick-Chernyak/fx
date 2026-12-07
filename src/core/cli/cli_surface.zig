@@ -2154,6 +2154,13 @@ fn runNonInteractiveWithDeps(
             return runDoctor(alloc, cfg, deps, opts);
         },
         .session => |rest| {
+            if (rest.len > 0 and std.mem.eql(u8, rest[0], "delete")) {
+                const deletion = parseSessionDeleteArgs(rest[1..]) catch |err| {
+                    try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .session, "session", err, rest[1..]);
+                    return usage_failure;
+                };
+                return runSessionDelete(alloc, deps, deletion);
+            }
             if (rest.len > 0 and std.mem.eql(u8, rest[0], "recover")) {
                 var recovery = parseSessionRecoveryArgs(
                     alloc,
@@ -3764,6 +3771,46 @@ fn writeAgentMissing(
     try writeStderrLine(alloc, deps, "fx session: {s}\n", message.written());
 }
 
+fn runSessionDelete(alloc: Allocator, deps: RunDeps, opts: SessionDeleteOptions) !RunResult {
+    if (!opts.confirmed) {
+        const message = try alloc.print("To permanently delete session {s} and its owned subagents, rerun this command with --yes.", .{opts.id});
+        defer alloc.free(message);
+        if (opts.format == .json) {
+            try writeJsonCommandFailure(alloc, deps, "session", error.ConfirmationRequired, message);
+        } else try writeStderrLine(alloc, deps, "fx session: {s}\n", message);
+        return .handled_failure;
+    }
+
+    var store = session_adapter.Store.openFromEnv(alloc) catch |err| {
+        try writeLookupFailure(alloc, deps, "session", session_adapter.commandError(err), opts.format);
+        return .handled_failure;
+    };
+    defer store.deinit(alloc);
+    session_adapter.deleteSession(&store, alloc, opts.id) catch |err| {
+        const failure = if (err == error.SessionFilesRetained) error.SessionFilesRetained else session_adapter.commandError(err);
+        const message: []const u8 = switch (failure) {
+            error.SessionBusy => "Close this session and its subagents before deleting it.",
+            error.SessionNotFound => "No saved root session has that exact ID.",
+            error.SessionFilesRetained => "The chat history was deleted. Some session files remain; close anything using them, then run fx doctor --fix.",
+            else => {
+                try writeLookupFailure(alloc, deps, "session", failure, opts.format);
+                return .handled_failure;
+            },
+        };
+        if (opts.format == .json) {
+            try writeJsonCommandFailure(alloc, deps, "session", failure, message);
+        } else try writeStderrLine(alloc, deps, "fx session: {s}\n", message);
+        return .handled_failure;
+    };
+    const text = switch (opts.format) {
+        .text => try alloc.print("Deleted session {s}.\n", .{opts.id}),
+        .json => try std.json.Stringify.valueAlloc(alloc, .{ .kind = "session_delete", .session_id = opts.id, .deleted = true }, .{}),
+    };
+    defer alloc.free(text);
+    try writeFormattedOutput(deps, text, opts.format);
+    return .handled_success;
+}
+
 /// `fx session recover` on v2 (D15): a copy up to the last good turn.
 fn runSessionRecovery(alloc: Allocator, deps: RunDeps, recovery: SessionRecoveryOptions) !RunResult {
     var store = session_adapter.Store.openFromEnv(alloc) catch |err| {
@@ -3930,6 +3977,7 @@ fn commandFailureMessage(err: anyerror) ?[]const u8 {
         error.InvalidLocalSurfaceArgs,
         error.InvalidUsageArgs,
         error.InvalidSessionDetailArgs,
+        error.InvalidSessionDeleteArgs,
         error.InvalidSessionMigrationArgs,
         error.InvalidSessionRecoveryArgs,
         error.InvalidResumeArgs,
@@ -5042,15 +5090,14 @@ fn parseWorkspaceArgs(args: []const [:0]const u8) !WorkspaceOptions {
     return error.InvalidWorkspaceArgs;
 }
 
-const SessionFlag = enum { id, tail, json };
+const SessionFlag = enum { id, tail, json, yes };
 const session_flag_ids = cli_flags.idTable(SessionFlag, &builtin_commands.session_options);
 
 /// The most turns `fx session --tail` takes, as its placeholder says.
 const session_tail_max = 1000;
 
-/// The flags and the one target shared by `fx session` and
-/// `fx session recover`. A repeated `--id` keeps its last value; two
-/// targets, or a positional target with `--id`, are an error.
+/// Flags shared by the commands that take a session ID. Inspect and recover
+/// accept a repeated `--id`; delete requires one unambiguous target.
 const SessionTargetArgs = struct {
     format: output_contracts.OutputFormat = .text,
     /// Trimmed and non-empty; null when no target was given.
@@ -5059,9 +5106,10 @@ const SessionTargetArgs = struct {
     exact_id: bool = false,
     /// `--tail`, from 1 to `session_tail_max`; only `fx session` takes it.
     tail: ?usize = null,
+    confirmed: bool = false,
 };
 
-fn parseSessionTargetArgs(args: []const [:0]const u8) error{InvalidSessionArgs}!SessionTargetArgs {
+fn parseSessionTargetArgs(args: []const [:0]const u8, action: enum { read, delete }) error{InvalidSessionArgs}!SessionTargetArgs {
     var parsed: SessionTargetArgs = .{};
     var positional: ?[]const u8 = null;
     var id_flag: ?[]const u8 = null;
@@ -5072,19 +5120,26 @@ fn parseSessionTargetArgs(args: []const [:0]const u8) error{InvalidSessionArgs}!
             positional = arg;
         },
         .option => |match| switch (session_flag_ids[match.index].?) {
-            .id => id_flag = match.value.?,
+            .id => {
+                if (action == .delete and id_flag != null) return error.InvalidSessionArgs;
+                id_flag = match.value.?;
+            },
             .tail => {
                 const count = std.fmt.parseUnsigned(usize, match.value.?, 10) catch return error.InvalidSessionArgs;
                 if (count == 0 or count > session_tail_max) return error.InvalidSessionArgs;
                 parsed.tail = count;
             },
             .json => parsed.format = .json,
+            .yes => {
+                if (action != .delete) return error.InvalidSessionArgs;
+                parsed.confirmed = true;
+            },
         },
     };
     if (positional != null and id_flag != null) return error.InvalidSessionArgs;
     const raw = id_flag orelse positional orelse return parsed;
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    if (trimmed.len == 0) return error.InvalidSessionArgs;
+    if (trimmed.len == 0 or (action == .delete and trimmed.len != raw.len)) return error.InvalidSessionArgs;
     parsed.target = trimmed;
     parsed.exact_id = id_flag != null;
     return parsed;
@@ -5094,7 +5149,7 @@ fn parseSessionDetailArgs(
     alloc: Allocator,
     args: []const [:0]const u8,
 ) !SessionDetailOptions {
-    const parsed = parseSessionTargetArgs(args) catch return error.InvalidSessionDetailArgs;
+    const parsed = parseSessionTargetArgs(args, .read) catch return error.InvalidSessionDetailArgs;
     var options = SessionDetailOptions{ .format = parsed.format, .tail = parsed.tail };
     const target = parsed.target orelse return options;
     options.target = if (!parsed.exact_id and std.mem.eql(u8, target, "last"))
@@ -5108,7 +5163,7 @@ fn parseSessionRecoveryArgs(
     alloc: Allocator,
     args: []const [:0]const u8,
 ) !SessionRecoveryOptions {
-    const parsed = parseSessionTargetArgs(args) catch return error.InvalidSessionRecoveryArgs;
+    const parsed = parseSessionTargetArgs(args, .read) catch return error.InvalidSessionRecoveryArgs;
     // A recovery copies the whole session; it shows no turns to tail.
     if (parsed.tail != null) return error.InvalidSessionRecoveryArgs;
     const target = parsed.target orelse return error.InvalidSessionRecoveryArgs;
@@ -5116,6 +5171,20 @@ fn parseSessionRecoveryArgs(
         .format = parsed.format,
         .session_id = try alloc.dupe(u8, target),
     };
+}
+
+const SessionDeleteOptions = struct {
+    id: []const u8,
+    format: output_contracts.OutputFormat,
+    confirmed: bool,
+};
+
+fn parseSessionDeleteArgs(args: []const [:0]const u8) !SessionDeleteOptions {
+    const parsed = parseSessionTargetArgs(args, .delete) catch return error.InvalidSessionDeleteArgs;
+    const id = parsed.target orelse return error.InvalidSessionDeleteArgs;
+    if (parsed.tail != null or (!parsed.exact_id and std.mem.eql(u8, id, "last"))) return error.InvalidSessionDeleteArgs;
+    try session_store.validateSessionId(id);
+    return .{ .id = id, .format = parsed.format, .confirmed = parsed.confirmed };
 }
 
 fn parseResumeArgs(
@@ -6002,6 +6071,41 @@ test "parse session detail args treats last after id flag as exact id" {
         .last => return error.TestExpectedExactResumeId,
         .id => |id| try std.testing.expectEqualStrings("last", id),
     }
+}
+
+test "session delete requires one literal id and a separate confirmation flag" {
+    const preview = try parseSessionDeleteArgs(&.{"-_u88j00skyI"});
+    try std.testing.expectEqualStrings("-_u88j00skyI", preview.id);
+    try std.testing.expect(!preview.confirmed);
+
+    const confirmed = try parseSessionDeleteArgs(&.{ "--json", "--yes", "--id=--yes" });
+    try std.testing.expect(confirmed.confirmed);
+    try std.testing.expectEqualStrings("--yes", confirmed.id);
+    try std.testing.expectEqual(output_contracts.OutputFormat.json, confirmed.format);
+    for ([_][]const [:0]const u8{
+        &.{"--yes"},                    &.{ "last", "--yes" }, &.{ "A", "B" },
+        &.{ "--id", "A", "--id", "A" }, &.{ "A", "--id=B" },   &.{ " A", "--yes" },
+        &.{ "A", "--tail", "1" },
+    }) |args| try std.testing.expectError(error.InvalidSessionDeleteArgs, parseSessionDeleteArgs(args));
+    try std.testing.expectError(error.InvalidSessionId, parseSessionDeleteArgs(&.{ "../A", "--yes" }));
+    try std.testing.expectError(error.InvalidSessionDetailArgs, parseSessionDetailArgs(std.testing.allocator, &.{ "A", "--yes" }));
+    try std.testing.expectError(error.InvalidSessionRecoveryArgs, parseSessionRecoveryArgs(std.testing.allocator, &.{ "A", "--yes" }));
+}
+
+test "session delete without confirmation names the target and required flag" {
+    var capture = CaptureOutput.init(std.testing.allocator);
+    defer capture.deinit();
+    const result = try runIfRequestedWithDeps(
+        std.testing.allocator,
+        &.{ "session", "delete", "-_u88j00skyI", "--json" },
+        testConfig(),
+        capture.deps(),
+    );
+    try std.testing.expectEqual(RunResult.handled_failure, result);
+    try std.testing.expectEqualStrings("", capture.stderr.written());
+    try std.testing.expect(std.mem.find(u8, capture.stdout.written(), "\"code\":\"ConfirmationRequired\"") != null);
+    try std.testing.expect(std.mem.find(u8, capture.stdout.written(), "delete session -_u88j00skyI") != null);
+    try std.testing.expect(std.mem.find(u8, capture.stdout.written(), "with --yes") != null);
 }
 
 test "parse session recovery args accepts exact ids and rejects ambiguity" {
