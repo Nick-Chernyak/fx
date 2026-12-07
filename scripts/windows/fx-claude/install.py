@@ -12,24 +12,33 @@ import tempfile
 
 MODULES = ("fx_claude_windows.py", "fx_claude_protocol.py", "fx_claude_http.py", "fx_windows_job.py")
 PROVIDER = "claude-code"
-LEGACY_CONNECTION = {
-    "protocol": "openai-chat-completions",
-    "base_url": "http://127.0.0.1:1/v1",
-    "auth": {"type": "bearer", "env": "FX_LAB_CLAUDE_BRIDGE_KEY"},
-    "timeouts": {"first_response_ms": 240000, "stall_ms": 240000},
-    "model_defaults": {"context_window": 200000, "max_output_tokens": 16384,
-                       "supports_tool_use": True, "supports_vision": False},
-    "model_metadata": {name: {} for name in (PROVIDER, "sonnet", "opus", "haiku")},
-}
-CONNECTION = {
-    **LEGACY_CONNECTION,
-    "model_defaults": {
-        **LEGACY_CONNECTION["model_defaults"],
-        "reasoning_efforts": {
+
+
+def claude_connection(*, vision, include_efforts=True):
+    defaults = {"context_window": 200000, "max_output_tokens": 16384,
+                "supports_tool_use": True, "supports_vision": vision}
+    if include_efforts:
+        defaults["reasoning_efforts"] = {
             level: {"reasoning_effort": level} for level in ("low", "medium", "high", "xhigh", "max")
-        },
-    },
-}
+        }
+    return {
+        "protocol": "openai-chat-completions",
+        "base_url": "http://127.0.0.1:1/v1",
+        "auth": {"type": "bearer", "env": "FX_LAB_CLAUDE_BRIDGE_KEY"},
+        "timeouts": {"first_response_ms": 240000, "stall_ms": 240000},
+        "model_defaults": defaults,
+        "model_metadata": {name: {} for name in (PROVIDER, "sonnet", "opus", "haiku")},
+    }
+
+
+CONNECTION = claude_connection(vision=True)
+# Older ZIPs shipped without vision. Some users enabled it by hand before upgrading.
+KNOWN_CONNECTIONS = (
+    CONNECTION,
+    claude_connection(vision=False),
+    claude_connection(vision=False, include_efforts=False),
+    claude_connection(vision=True, include_efforts=False),
+)
 
 
 def atomic(path, content):
@@ -86,7 +95,7 @@ def main():
         config = json.loads(original) if original is not None else {}
         providers = config.setdefault("providers", {})
         models = config.setdefault("models", {})
-        if PROVIDER in providers and providers[PROVIDER] not in (CONNECTION, LEGACY_CONNECTION):
+        if PROVIDER in providers and providers[PROVIDER] not in KNOWN_CONNECTIONS:
             raise SystemExit("An existing claude-code provider has different settings. No changes were made.")
         changed = providers.get(PROVIDER) != CONNECTION or PROVIDER not in models
         providers[PROVIDER] = CONNECTION

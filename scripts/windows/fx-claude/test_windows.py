@@ -144,6 +144,7 @@ class WindowsInstallerTests(unittest.TestCase):
         settings = json.loads(self.settings.read_bytes())
         self.assertEqual(settings["models"]["claude-code"], "claude-code")
         defaults = settings["providers"]["claude-code"]["model_defaults"]
+        self.assertIs(defaults["supports_vision"], True)
         self.assertEqual(defaults["reasoning_efforts"], self.efforts)
 
         # A reinstall should even preserve the user's JSON formatting.
@@ -154,17 +155,20 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(self.settings.read_bytes(), original)
         self.assertEqual(list(self.backups.glob("*.bak")), [])
 
-    def test_upgrade_shipped_connection(self):
-        # The provider as it appeared in the original Windows ZIP.
+    def check_upgrade(self, *, vision, efforts):
+        # Start from the settings written by the old Windows installers.
         legacy = {
             "protocol": "openai-chat-completions",
             "base_url": "http://127.0.0.1:1/v1",
             "auth": {"type": "bearer", "env": "FX_LAB_CLAUDE_BRIDGE_KEY"},
             "timeouts": {"first_response_ms": 240000, "stall_ms": 240000},
             "model_defaults": {"context_window": 200000, "max_output_tokens": 16384,
-                               "supports_tool_use": True, "supports_vision": False},
+                               "supports_tool_use": True, "supports_vision": vision},
             "model_metadata": {name: {} for name in ("claude-code", "sonnet", "opus", "haiku")},
         }
+        defaults = legacy["model_defaults"]
+        if efforts:
+            defaults["reasoning_efforts"] = self.efforts
         local = {"protocol": "openai-chat-completions", "base_url": "http://127.0.0.1:11434/v1",
                  "auth": {"type": "none"}}
         settings = {"provider": "local", "effort": "high",
@@ -175,12 +179,22 @@ class WindowsInstallerTests(unittest.TestCase):
 
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        migrated = json.loads(self.settings.read_bytes())
-        defaults = migrated["providers"]["claude-code"]["model_defaults"]
-        self.assertEqual(defaults.pop("reasoning_efforts"), self.efforts)
-        self.assertEqual(migrated, settings)
+        defaults.update(supports_vision=True, reasoning_efforts=self.efforts)
+        self.assertEqual(json.loads(self.settings.read_bytes()), settings)
         self.assertEqual([backup.read_bytes() for backup in self.backups.glob("*.bak")],
-                         [original])
+                         [] if vision and efforts else [original])
+
+    def test_upgrade_original_zip(self):
+        self.check_upgrade(vision=False, efforts=False)
+
+    def test_upgrade_effort_zip(self):
+        self.check_upgrade(vision=False, efforts=True)
+
+    def test_upgrade_original_zip_with_vision_already_enabled(self):
+        self.check_upgrade(vision=True, efforts=False)
+
+    def test_reinstall_effort_zip_with_vision_already_enabled(self):
+        self.check_upgrade(vision=True, efforts=True)
 
     def test_custom_connection_is_preserved(self):
         result = self.install()
