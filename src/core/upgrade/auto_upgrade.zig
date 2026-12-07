@@ -43,6 +43,7 @@ pub const RelaunchRequest = struct {
 };
 
 pub fn shouldEnableForCurrentExecutable() bool {
+    if (comptime !helpers.release_checks_enabled) return false;
     var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const n = std.process.executablePath(io_mod.getIo(), &exe_buf) catch return true;
     return !isDevelopmentBuildPath(exe_buf[0..n]);
@@ -88,6 +89,7 @@ pub const AutoUpgrade = struct {
         alloc: Allocator,
         current: update_target.CurrentBuild,
     ) void {
+        if (comptime !helpers.release_checks_enabled) return;
         self.setPreviousRevision(current.revision);
         self.thread = std.Thread.spawn(.{}, runLoop, .{ self, alloc, current }) catch return;
     }
@@ -491,6 +493,15 @@ test "development build paths disable auto upgrade" {
     try std.testing.expect(isDevelopmentBuildPath("/repo/zig-out/bin/fx"));
     try std.testing.expect(isDevelopmentBuildPath("C:\\repo\\zig-out\\bin\\fx.exe"));
     try std.testing.expect(!isDevelopmentBuildPath("/Users/me/.local/bin/fx"));
+}
+
+test "Windows release checks never start a background worker" {
+    if (@import("builtin").target.os.tag != .windows) return error.SkipZigTest;
+    try std.testing.expect(!shouldEnableForCurrentExecutable());
+    var updater = AutoUpgrade{};
+    updater.start(std.testing.allocator, .{ .channel = .stable, .version = "1.0.0", .revision = "" });
+    defer updater.stop();
+    try std.testing.expect(updater.thread == null);
 }
 
 test "statusLabel downloading shows ellipsis" {

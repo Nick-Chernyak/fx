@@ -1,5 +1,6 @@
 const std = @import("std");
 const command_specs = @import("../core/slash_commands/command_specs.zig");
+const release_checks_enabled = @import("../core/upgrade/upgrade_helpers.zig").release_checks_enabled;
 
 const Allocator = std.mem.Allocator;
 
@@ -66,7 +67,7 @@ pub const doctor_options = [_]command_specs.OptionDoc{
 };
 
 pub const upgrade_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--channel <stable|dev>", .description = "Select and remember the release channel" },
+    .{ .flag = "--channel <stable|dev>", .description = if (release_checks_enabled) "Select and remember the release channel" else "Ignored in this Windows build" },
     json_option,
 };
 
@@ -432,7 +433,7 @@ pub const top_level_specs = [_]TopLevelSpec{
         .token = "upgrade",
         .aliases = &.{"update"},
         .usage = "upgrade [--channel <stable|dev>] [--json]",
-        .summary = "Upgrade 𝒇x on the selected release channel",
+        .summary = if (release_checks_enabled) "Upgrade 𝒇x on the selected release channel" else "Release checks are disabled in this Windows build",
         .options = &upgrade_options,
     },
     .{
@@ -528,7 +529,7 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
         .{ .kind = .permissions, .usage = "permissions" },
         .{ .kind = .workspace, .usage = "workspace" },
         .{ .kind = .config, .usage = "config" },
-        .{ .kind = .upgrade, .usage = "upgrade|update", .summary = "Upgrade fx on the selected release channel" },
+        .{ .kind = .upgrade, .usage = "upgrade|update", .summary = if (release_checks_enabled) "Upgrade fx on the selected release channel" else "Release checks are disabled in this Windows build" },
         .{ .kind = .acp, .usage = "acp" },
         .{ .kind = .completion, .usage = "completion <shell>" },
         .{ .kind = .help, .usage = "help" },

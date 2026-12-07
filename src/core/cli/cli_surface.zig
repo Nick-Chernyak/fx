@@ -2377,38 +2377,40 @@ fn runNonInteractiveWithDeps(
                 return usage_failure;
             };
 
-            var startup = deps.load_startup_state_without_credentials(
-                alloc,
-                cfg.default_model,
-                cfg.default_agent_step_limit,
-            ) catch |err| {
-                if (opts.format == .json) {
-                    try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to load update settings");
-                } else {
-                    try writeStderr(deps, "fx upgrade: failed to load update settings\n");
-                }
-                return .handled_failure;
-            };
-            defer startup.deinit(alloc);
-            try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-
-            const channel = opts.channel orelse startup.update_channel;
-            if (opts.channel) |selected| {
-                var outcome = config_runtime.setUserPreferences(alloc, .{ .update_channel = selected }) catch |err| {
+            const channel = channel: {
+                if (comptime !upgrade_runtime.release_checks_enabled) break :channel opts.channel orelse cfg.build_channel;
+                var startup = deps.load_startup_state_without_credentials(
+                    alloc,
+                    cfg.default_model,
+                    cfg.default_agent_step_limit,
+                ) catch |err| {
                     if (opts.format == .json) {
-                        try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to save update channel");
+                        try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to load update settings");
                     } else {
-                        try writeStderr(deps, "fx upgrade: failed to save update channel\n");
+                        try writeStderr(deps, "fx upgrade: failed to load update settings\n");
                     }
                     return .handled_failure;
                 };
-                defer outcome.deinit(alloc);
-                if (opts.format == .text) {
-                    const line = try channelSavedLine(alloc, selected, outcome);
-                    defer alloc.free(line);
-                    try writeStdout(deps, line);
+                defer startup.deinit(alloc);
+                try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
+                if (opts.channel) |selected| {
+                    var outcome = config_runtime.setUserPreferences(alloc, .{ .update_channel = selected }) catch |err| {
+                        if (opts.format == .json) {
+                            try writeJsonCommandFailure(alloc, deps, "upgrade", err, "failed to save update channel");
+                        } else {
+                            try writeStderr(deps, "fx upgrade: failed to save update channel\n");
+                        }
+                        return .handled_failure;
+                    };
+                    defer outcome.deinit(alloc);
+                    if (opts.format == .text) {
+                        const line = try channelSavedLine(alloc, selected, outcome);
+                        defer alloc.free(line);
+                        try writeStdout(deps, line);
+                    }
                 }
-            }
+                break :channel opts.channel orelse startup.update_channel;
+            };
 
             var result = upgrade_runtime.run(alloc, .{
                 .channel = cfg.build_channel,
@@ -5855,6 +5857,28 @@ test "runIfRequested reports bad upgrade arguments as json with --json" {
         capture.stdout.written(),
     );
     try std.testing.expectEqualStrings("", capture.stderr.written());
+}
+
+test "Windows release checks fail before opening the profile" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    for ([_][:0]const u8{ "update", "upgrade" }) |command| {
+        var capture = CaptureOutput.init(std.testing.allocator);
+        defer capture.deinit();
+        var deps = capture.deps();
+        deps.load_startup_state_without_credentials = failingStartupStateWithoutCredentials;
+        const result = try runIfRequestedWithDeps(
+            std.testing.allocator,
+            &.{ command, "--channel=dev", "--json" },
+            testConfig(),
+            deps,
+        );
+        try std.testing.expectEqual(RunResult.handled_failure, result);
+        try std.testing.expectEqualStrings(
+            "{\"kind\":\"upgrade\",\"error\":\"release checks are disabled in this Windows build\"}\n",
+            capture.stdout.written(),
+        );
+        try std.testing.expectEqualStrings("", capture.stderr.written());
+    }
 }
 
 test "parse session list args supports bounded canonical pagination" {

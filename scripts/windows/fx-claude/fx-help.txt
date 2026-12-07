@@ -1,0 +1,103 @@
+FX на Windows
+
+Локальная справка для Windows-сборки с Claude Code.
+
+Справка в PowerShell
+
+  fx-win --help              Команды и флаги этой сборки.
+  fx-win claude --help       Запуск Claude Code в интерфейсе FX.
+  fx-win ask --help          Опции одиночного запроса.
+  fx-win session --help      Работа с сохранённой сессией.
+
+В чате FX команда /help показывает доступные команды. Из папки проекта
+fx-win claude открывает чат, а fx-win claude -c продолжает предыдущий.
+Модель по подписке обрабатывает запросы в сервисе Claude.
+
+Указатель тем документации FX и libfx
+
+Ниже приведены названия и описания разделов из снимка от 7 декабря 2026 года.
+Подробности о командах установленной сборки доступны через --help.
+Материалы о libfx относятся к разработчикам JavaScript SDK.
+
+getting started
+
+  Quick start — Install fx and send your first prompt.
+  Installation — Install and update fx on macOS or Linux.
+  Authentication — Connect an account or API key for model requests.
+  Stability — What changes between fx releases, and what auto mode lets fx do without asking.
+
+using fx
+
+  Working with fx — Send a prompt, steer fx, and review the result.
+  Sessions — Return to a conversation, recover interrupted work, and manage context.
+  Context compaction — Understand when fx compacts a conversation and what it keeps.
+  Subagents — Delegate work to named agents that run alongside the main agent and report back.
+  Instances — Run several fx conversations in one terminal and switch between them.
+  Web search — Search current public information or read a known URL.
+  Vision — Give fx screenshots, diagrams, and other images to work with.
+
+configure fx
+
+  Models — Choose a model and adjust its reasoning effort.
+  Custom model connections — Connect fx to Ollama, vLLM, OpenRouter, and compatible endpoints.
+  Permissions — Control tool execution with modes, rules, and session grants.
+  Agent profiles — Limit what fx or a subagent can use, and set its model and prompt.
+  Project instructions — Give fx the commands and conventions it needs for your project.
+  Additional workspaces — Give fx access to additional directories while keeping one primary workspace.
+  Themes — Change the colors fx uses with a theme fx ships, a theme file of your own, a VS Code theme, or your terminal's own colors.
+
+extend fx
+
+  Skills — Discover, load, install, and create reusable agent instructions.
+  MCP — Connect fx to MCP servers, sign in, and use their tools.
+
+reference
+
+  CLI commands — Reference for top-level fx commands and global flags.
+  Slash commands — Reference for commands inside the interactive shell.
+  Keyboard shortcuts — Reference for keyboard shortcuts in the interactive shell.
+  Configuration — Reference for fx settings, scopes, defaults, and environment variables.
+  Context limits — Adjust how much text fx loads from instructions, skills, MCP tools, and image analysis.
+  Tools — Built-in tools available to the fx agent.
+  MCP protocol reference — Transports, protocol coverage, schema handling, and isolation for the fx MCP client.
+  fx ask — Run noninteractive requests, return JSON, and continue saved sessions.
+  ACP server — Run fx from editors and clients that support Agent Client Protocol.
+
+help
+
+  Troubleshooting — Diagnose install, authentication, model, permission, session, and terminal problems.
+  Usage and costs — Check usage, spend, and plan limits from your provider.
+  Data and privacy — Understand what leaves your machine and what fx stores locally.
+  Share feedback — Report an fx problem and collect private diagnostics for terminal issues.
+
+libfx / getting started
+
+  Overview — Run the fx agent from JavaScript in Node.js or the browser.
+  Quick start — Install libfx and stream your first reply.
+  Examples — Build with libfx in Node.js, the browser, Next.js, and Nuxt.
+
+libfx / build an agent
+
+  Prompts and streaming — Send prompts, read events, and continue a conversation.
+  Models — Choose a model, reasoning effort, and fast mode.
+  Providers — Run on AI Gateway, Google Gemini, a ChatGPT or Grok plan, or an OpenAI-compatible server.
+  Tools — Give the agent JavaScript functions to call.
+  Images — Send images alongside a prompt.
+  Steering — Send follow-up instructions while the agent works.
+  Save and restore — Save a conversation and continue it in a new agent.
+  Durability — Keep sessions running through crashes, deploys, and function timeouts.
+
+libfx / integrations
+
+  MCP — Connect MCP server tools to a libfx agent.
+  Skills — Load skill instructions into an agent.
+
+libfx / runtimes
+
+  Node.js — Run libfx with a native addon or WebAssembly in Node.js.
+  WebAssembly — Run a libfx agent in the browser through WebAssembly.
+  Terminal — Embed the fx terminal and connect storage, login, and workspace adapters.
+
+libfx / reference
+
+  API reference — Interfaces, options, methods, return types, and events for libfx.

@@ -7,6 +7,7 @@ const update_target = @import("update_target.zig");
 const Allocator = std.mem.Allocator;
 
 pub const platform = helpers.platform;
+pub const release_checks_enabled = helpers.release_checks_enabled;
 const progress_label = "upgrading...";
 const found_hold_ns = 150 * std.time.ns_per_ms;
 
@@ -21,6 +22,7 @@ pub const RunResult = struct {
 };
 
 const RunError = error{
+    ReleaseChecksDisabled,
     FetchFailed,
     DownloadFailed,
     ChecksumFetchFailed,
@@ -40,6 +42,7 @@ pub fn run(
     channel: update_target.Channel,
     format: output_contracts.OutputFormat,
 ) RunResult {
+    if (comptime !release_checks_enabled) return failureResult(current, channel, error.ReleaseChecksDisabled);
     return runInner(alloc, current, channel, format) catch |err| failureResult(current, channel, err);
 }
 
@@ -132,6 +135,7 @@ fn failureResult(
 
 fn failureMessage(err: RunError) []const u8 {
     return switch (err) {
+        error.ReleaseChecksDisabled => "release checks are disabled in this Windows build",
         error.FetchFailed => "failed to fetch latest version from CDN",
         error.DownloadFailed => "failed to download release archive",
         error.ChecksumFetchFailed => "failed to fetch checksum from CDN",

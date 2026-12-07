@@ -87,6 +87,8 @@ def main():
             data = (Path(__file__).parent / name).read_bytes()
             compile(data, name, "exec")
             files.append((lib / name, data))
+        guide = "fx-help.txt"
+        files.append((lib / guide, (Path(__file__).parent / guide).read_bytes()))
         files.append((lib / "python.path", (str(Path(sys.executable).resolve()) + "\n").encode()))
         if changed:
             files.append((settings, (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()))

@@ -1738,7 +1738,11 @@ describe("cli: status", () => {
       const result = await runFx(["upgrade", "--help"]);
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("--channel <stable|dev>");
-      expect(result.stdout).toContain("Select and remember the release channel");
+      if (process.platform === "win32") {
+        expect(result.stdout).toContain("Release checks are disabled in this Windows build");
+      } else {
+        expect(result.stdout).toContain("Select and remember the release channel");
+      }
     },
     TIMEOUT,
   );

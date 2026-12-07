@@ -4156,7 +4156,7 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
     if (comptime builtin.target.os.tag == .windows) {
         if (cli_args.len != 0 and std.mem.eql(u8, cli_args[0], "claude")) {
             if (cli_args.len == 2 and (std.mem.eql(u8, cli_args[1], "--help") or std.mem.eql(u8, cli_args[1], "-h"))) {
-                try writeStdoutFast("Usage: fx-win claude [fx options] [prompt]\n       fx-win claude ask [options] <prompt>\nOpen the fx interface using the Claude Code login on this PC. Select a model with --model or continue with -c.\n");
+                try writeStdoutFast("Usage: fx-win claude [fx options] [prompt]\n       fx-win claude ask [options] <prompt>\nOpen the fx interface using the Claude Code login on this PC. Select a model with --model or continue with -c.\nOffline guide: fx-claude/fx-help.txt beside this executable.\n");
                 return;
             }
             io_mod.setRawEnviron(raw_env);
